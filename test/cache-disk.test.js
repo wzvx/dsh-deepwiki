@@ -213,6 +213,25 @@ test('fetchWiki: stale index (old fetchedAt) triggers refetch without refresh fl
   assert.equal(res.fresh, true);
 });
 
+test('fetchWiki: fresh index but missing structure.txt falls through to refetch', async (t) => {
+  const root = await tempRoot(t);
+  await fetchWiki(REPO, {
+    cacheRoot: root,
+    fetchImpl: implFor({ structure: structureBody(), contents: wikiBody(['Overview']) }),
+  });
+  await fs.rm(path.join(repoDirPath(root, REPO), 'structure.txt'));
+
+  let called = 0;
+  const counting = async (...args) => {
+    called += 1;
+    return implFor({ structure: structureBody(), contents: wikiBody(['Overview repaired']) })(...args);
+  };
+  const res = await fetchWiki(REPO, { cacheRoot: root, fetchImpl: counting });
+  assert.equal(called, 2, 'both MCP tools called again');
+  assert.equal(res.fromCache, false);
+  assert.deepEqual(res.pages.map((p) => p.title), ['Overview repaired']);
+});
+
 test('fetchWiki: ttlDays controls staleness (pre-written old fetchedAt, real clock)', async (t) => {
   const root = await tempRoot(t);
   await fetchWiki(REPO, {
