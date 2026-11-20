@@ -12,8 +12,10 @@
   "scripts": {
     "test": "node --test"
   },
-  "dsh.bundle": {
-    "patch": "./cordis.patch.yml"
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
   },
   "files": [
     "index.js",
