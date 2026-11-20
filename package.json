@@ -1,0 +1,39 @@
+{
+  "name": "dsh-deepwiki",
+  "version": "0.1.0",
+  "description": "DeepWiki repo documentation for DSH agents via MCP, with on-disk page cache and search",
+  "type": "module",
+  "main": "index.js",
+  "license": "MIT",
+  "author": "wzvx",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "test": "node --test"
+  },
+  "dsh.bundle": {
+    "patch": "./cordis.patch.yml"
+  },
+  "files": [
+    "index.js",
+    "lib/",
+    "skill/",
+    "cordis.patch.yml",
+    "icon.svg",
+    "README.md",
+    "CHANGELOG.md",
+    "LICENSE"
+  ],
+  "keywords": [
+    "dsh",
+    "dsh-plugin",
+    "deepwiki",
+    "mcp",
+    "documentation"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/wzvx/dsh-deepwiki.git"
+  }
+}
