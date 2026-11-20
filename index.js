@@ -17,7 +17,10 @@ import { fileURLToPath } from 'node:url';
 import { buildToolDefs } from './lib/tools.js';
 import { syncSkill } from './lib/skill-install.js';
 
-export const inject = ['tools'];
+// 'log' MUST be declared: a real Cordis ctx throws on access to any property
+// outside inject (optional chaining does not guard a throwing getter), and
+// apply() logs readiness + skill-sync results through ctx.log.
+export const inject = ['tools', 'log'];
 
 // Version + skill source resolved relative to this module, not process.cwd():
 // survives wherever the bundle gets installed.

@@ -25,9 +25,33 @@ function fakeCtx() {
   return { reg, logs, ctx: { tools: { register: (t) => reg.push(t) }, log: (m) => logs.push(m) } };
 }
 
-test('inject declares the tools capability', async () => {
+test('inject declares tools and log', async () => {
   const m = await import('../index.js');
-  assert.deepEqual(m.inject, ['tools']);
+  assert.deepEqual(m.inject, ['tools', 'log']);
+});
+
+// Real Cordis ctx throws on access to any property NOT listed in inject —
+// optional chaining does not guard a throwing getter. Simulate that hazard:
+// every property read outside m.inject[] raises; apply() must still register
+// its four tools without throwing. Pins the class of bug that broke live
+// activation ('cannot get property "log" without inject').
+test('apply survives a strict ctx where undeclared props throw on access', async () => {
+  const m = await import('../index.js');
+  const declared = new Set(m.inject);
+  const reg = [];
+  const logs = [];
+  const target = { tools: { register: (t) => reg.push(t) }, log: (x) => logs.push(x) };
+  const strictCtx = new Proxy(target, {
+    get(obj, prop) {
+      if (prop === 'tools') return obj.tools; // always allowed for registration
+      if (declared.has(prop)) return obj[prop];
+      throw new Error(`cannot get property "${String(prop)}" without inject`);
+    },
+  });
+  const skillsDir = makeTmp('strict-skills');
+  assert.doesNotThrow(() => m.apply(strictCtx, { dataDir: makeTmp('strict-data'), skillsDir }));
+  assert.equal(reg.length, 4);
+  assert.ok(declared.has('log'), 'log must be declared in inject or ctx.log access throws');
 });
 
 test('apply registers the four deepwiki tools in order with sane defs', async () => {
