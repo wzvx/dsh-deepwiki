@@ -103,7 +103,14 @@ test('buildToolDefs: four defs with expected names and required lists', () => {
     assert.ok(d.description.length > 40, `${d.name}: routing description present`);
     assert.equal(d.output.schema.type, 'object');
     assert.equal(d.output.schema.additionalProperties, true);
-    assert.equal(d.output.render({ text: 'x' }), 'x', `${d.name}: render passthrough`);
+    // Harness-real arity (live-session bug): createSuccessResult calls
+    // tool.output.render(exec.arguments, value) — args FIRST, the validated
+    // execute() result SECOND. One-arg (data)=>data.text receives ARGS and
+    // yields undefined → "output.render returned non-lossless JSON".
+    assert.equal(d.output.render({ repo: 'a/b' }, { ok: true, text: 'x' }), 'x', `${d.name}: render(args, value) passthrough`);
+    const deg = d.output.render({ repo: 'a/b' }, { ok: true });
+    assert.equal(typeof deg, 'string', `${d.name}: degenerate value renders a string, never undefined`);
+    assert.deepEqual(JSON.parse(deg), { ok: true });
     assert.equal(typeof d.execute, 'function');
   }
   assert.deepEqual(defs[0].parameters.required, ['repo']);
