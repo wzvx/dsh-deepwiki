@@ -9,7 +9,7 @@ import os from 'node:os';
 import path from 'node:path';
 
 import { McpError } from '../lib/mcp.js';
-import { repoDirName, repoDirPath, loadIndex, fetchWiki } from '../lib/cache.js';
+import { repoDirPath, loadIndex, fetchWiki } from '../lib/cache.js';
 
 // ---------------------------------------------------------------------------
 // helpers
