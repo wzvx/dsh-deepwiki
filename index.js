@@ -17,10 +17,12 @@ import { fileURLToPath } from 'node:url';
 import { buildToolDefs } from './lib/tools.js';
 import { syncSkill } from './lib/skill-install.js';
 
-// 'log' MUST be declared: a real Cordis ctx throws on access to any property
-// outside inject (optional chaining does not guard a throwing getter), and
-// apply() logs readiness + skill-sync results through ctx.log.
-export const inject = ['tools', 'log'];
+// 'tools' only. Do NOT add 'log': no provider named 'log' exists in the host,
+// so declaring it parks activation in "pending (waiting for service: log)".
+// Logging goes through ctx.logger (Cordis built-in) via say() below; the real
+// ctx is a Proxy that throws on any non-injected prop read, so say() wraps
+// everything in try/catch — same house pattern as dsh-github-trending-masonry.
+export const inject = ['tools'];
 
 // Version + skill source resolved relative to this module, not process.cwd():
 // survives wherever the bundle gets installed.
@@ -63,13 +65,24 @@ export function apply(ctx, config = {}) {
   const pageMaxChars = parseNum(cfg.pageMaxChars, 18000, 1000, 60000);
   const askTimeoutMs = parseNum(cfg.askTimeoutMs, 90000, 5000, 300000);
 
+  // Best-effort logging via the Cordis built-in logger (house pattern). The
+  // real ctx Proxy throws on non-injected prop reads — even `ctx.logger?.`
+  // does not survive the trap — so the whole access sits in try/catch.
+  const say = (msg) => {
+    try {
+      ctx.logger?.info?.(msg);
+    } catch {
+      /* logging must never break activation */
+    }
+  };
+
   // Registration first and synchronous: everything below must not be able to
   // keep the tools from loading.
   for (const def of buildToolDefs({ cacheRoot: dataDir, ttlDays, pageMaxChars, askTimeoutMs })) {
     ctx.tools.register(def);
   }
 
-  ctx.log?.(`dsh-deepwiki ready (data=${dataDir}, ttl=${ttlDays}d)`);
+  say(`dsh-deepwiki ready (data=${dataDir}, ttl=${ttlDays}d)`);
 
   // Skill self-install, detached: syncSkill itself never throws, but the
   // .catch is belt-and-braces so no rejection escapes; tools stay registered
@@ -78,12 +91,12 @@ export function apply(ctx, config = {}) {
     srcFile: SKILL_SRC,
     dstDir: resolveSkillsDir(cfg),
     version: VERSION,
-    log: (msg) => ctx.log?.(msg),
+    log: say,
   })
     .then((result) => {
-      ctx.log?.(`dsh-deepwiki: skill deepwiki-brief ${result}`);
+      say(`dsh-deepwiki: skill deepwiki-brief ${result}`);
     })
     .catch((err) => {
-      ctx.log?.(`dsh-deepwiki: skill sync failed: ${err && err.message ? err.message : String(err)}`);
+      say(`dsh-deepwiki: skill sync failed: ${err && err.message ? err.message : String(err)}`);
     });
 }

@@ -22,36 +22,59 @@ function makeTmp(name) {
 function fakeCtx() {
   const reg = [];
   const logs = [];
-  return { reg, logs, ctx: { tools: { register: (t) => reg.push(t) }, log: (m) => logs.push(m) } };
+  // logger.info mirrors the Cordis built-in; plain object tolerates any read,
+  // so undeclared-surface regressions stay invisible here — the hostile-Proxy
+  // test is what pins that class.
+  return {
+    reg,
+    logs,
+    ctx: { tools: { register: (t) => reg.push(t) }, logger: { info: (m) => logs.push(m) } },
+  };
 }
 
-test('inject declares tools and log', async () => {
+test('inject declares only tools', async () => {
   const m = await import('../index.js');
-  assert.deepEqual(m.inject, ['tools', 'log']);
+  assert.deepEqual(m.inject, ['tools']);
 });
 
-// Real Cordis ctx throws on access to any property NOT listed in inject —
-// optional chaining does not guard a throwing getter. Simulate that hazard:
-// every property read outside m.inject[] raises; apply() must still register
-// its four tools without throwing. Pins the class of bug that broke live
-// activation ('cannot get property "log" without inject').
-test('apply survives a strict ctx where undeclared props throw on access', async () => {
+// Real Cordis ctx is a Proxy: reading ANY property outside inject throws
+// `cannot get property "<p>" without inject` — including 'log' (no such
+// service; declaring it parks activation in "pending") and 'logger' before
+// its getter. Optional chaining does not survive the throwing trap. apply()
+// must activate cleanly under this hostile ctx and still register all four
+// tools. Pins both live failure modes at once.
+test('apply survives hostile ctx where every non-injected prop read throws', async () => {
   const m = await import('../index.js');
-  const declared = new Set(m.inject);
   const reg = [];
-  const logs = [];
-  const target = { tools: { register: (t) => reg.push(t) }, log: (x) => logs.push(x) };
-  const strictCtx = new Proxy(target, {
+  const target = { tools: { register: (t) => reg.push(t) } };
+  const hostileCtx = new Proxy(target, {
     get(obj, prop) {
-      if (prop === 'tools') return obj.tools; // always allowed for registration
-      if (declared.has(prop)) return obj[prop];
+      if (prop === 'tools') return obj.tools;
       throw new Error(`cannot get property "${String(prop)}" without inject`);
     },
   });
   const skillsDir = makeTmp('strict-skills');
-  assert.doesNotThrow(() => m.apply(strictCtx, { dataDir: makeTmp('strict-data'), skillsDir }));
+  assert.doesNotThrow(() => m.apply(hostileCtx, { dataDir: makeTmp('strict-data'), skillsDir }));
   assert.equal(reg.length, 4);
-  assert.ok(declared.has('log'), 'log must be declared in inject or ctx.log access throws');
+});
+
+// Friendly host ctx (house pattern: ctx.logger.info via optional chaining):
+// ready line and skill-sync result line must land in logs.
+test('ready line and skill sync result log through ctx.logger.info', async () => {
+  const m = await import('../index.js');
+  const logs = [];
+  const ctx = { tools: { register: () => {} }, logger: { info: (msg) => logs.push(msg) } };
+  const skillsDir = makeTmp('logger-skills');
+  m.apply(ctx, { dataDir: makeTmp('logger-data'), skillsDir });
+  assert.ok(logs.some((l) => l.startsWith('dsh-deepwiki ready')), `no ready line in ${JSON.stringify(logs)}`);
+  const deadline = Date.now() + 200; // sync result is detached; poll
+  while (!logs.some((l) => l.includes('skill deepwiki-brief')) && Date.now() < deadline) {
+    await new Promise((r) => setTimeout(r, 10));
+  }
+  assert.ok(
+    logs.some((l) => /^dsh-deepwiki: skill deepwiki-brief \S+/.test(l)),
+    `no skill-sync result line in ${JSON.stringify(logs)}`,
+  );
 });
 
 test('apply registers the four deepwiki tools in order with sane defs', async () => {
@@ -114,7 +137,7 @@ test('syncSkill installs SKILL.md under skillsDir/deepwiki-brief with the manage
 
   // follow-up log naming the result ('installed' on a fresh tmp dir)
   const logs = [];
-  const c2 = { tools: { register: () => {} }, log: (x) => logs.push(x) };
+  const c2 = { tools: { register: () => {} }, logger: { info: (x) => logs.push(x) } };
   const skillsDir2 = makeTmp('skills4');
   m.apply(c2, { dataDir: makeTmp('data4'), skillsDir: skillsDir2 });
   const sdeadline = Date.now() + 200;
