@@ -50,11 +50,13 @@ description: 用 DeepWiki 缓存给任意 GitHub 仓库写中文「速览」文�
 
 回答顺序固定：
 
-1. `deepwiki_search` 用 1~3 个关键词定位命中页（跨全部缓存页，带行号和上下文片段）。
+1. `deepwiki_search` 定位命中页（跨全部缓存页，带行号和上下文片段）。检索是**逐行 AND**：多个词必须出现在同一行才算命中，容易漏掉相关页。**优先用 1 个最具辨识度的词**（如 `HTTPError`、`retryOnTimeout`、`Agent`），命中太少再换/加词；不要把一个概念拆成多个词一次性搜。
 2. 对最相关的 1~2 页调用 `deepwiki_page` 精读相关段落。
 3. 中文作答，**引用出处页标题**（如「见 wiki 页 “Configuration”」）。
 4. `deepwiki_ask` 仅作兜底/交叉验证：本地 search 无命中、或问题需要跨页综合推理时才用；
    它走网络且较慢，答案仍要尽量用 search/page 核实后再给出。
+
+追问中读入的原文与速览共用「进上下文 ≤ ~60KB」预算：只读需要的段落，长页用 offset 定点续读，不要整页重读已看过的窗口。
 
 缓存里没有该仓库时，任何 page/search 前先 `deepwiki_fetch`。
 
