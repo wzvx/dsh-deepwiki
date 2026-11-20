@@ -154,22 +154,23 @@ test('maxOutChars truncation: exact arithmetic, hit dropped whole', async (t) =>
   assert.equal(none.truncated, true);
 });
 
-test('maxOutChars counts snippets joined by \n: skip-fill under the cap', async (t) => {
+test('maxOutChars stops adding hits at the first overflow; counting continues', async (t) => {
   // Single page, body [a x4], a = 'a'.repeat(20). File lines: 1 '# Page: Edge'
   // (12 chars), 2 '', 3..6 the runs. Snippets (i-2..i+2): L3 = 12+1+20+1+20+
   // 1+20 = 76; L4 = 1+20+1+20+1+20+1+20 = 84; L5 = 83; L6 = 62.
-  // Budget accounting: snippets joined by '\n'. When a snippet would exceed
-  // maxOutChars it is DROPPED and truncated:true is set, but scanning CONTINUES
-  // and any later snippet that still fits the running total is kept (skip-fill).
-  // Verified empirically: cap 139 → L3(76) fits, L4(+1+84=161) drops, L5 drops,
-  // L6(76+1+62=139) fits → 2 hits [76,62]; cap 161 → [76,84]; cap 245 →
-  // [76,84,83]; cap 308 → all four, not truncated.
+  // Brief contract: "stop adding hits ... when joined output length hits
+  // maxOutChars". The FIRST snippet that would overflow ends hit emission for
+  // the whole scan (prefix-contiguous hits); totalMatches keeps counting every
+  // remaining match on every page. Cap 139: L3(76) fits, L4(76+1+84=161)
+  // overflows → hits stop at [76] even though L6(76+1+62=139) would fit;
+  // totalMatches still 4. Cap 161 → [76,84]; cap 245 → [76,84,83]; cap 308 →
+  // all four, not truncated.
   const A = 'a'.repeat(20);
   const { index, root } = await fixture(t, [{ title: 'Edge', body: [A, A, A, A].join('\n') }]);
 
   const tight = await searchPages(index, root, 'aaa', { maxOutChars: 139 });
-  assert.deepEqual(tight.hits.map((h) => h.snippet.length), [76, 62], 'skip-fill keeps later fitting snippet');
-  assert.equal(tight.totalMatches, 4);
+  assert.deepEqual(tight.hits.map((h) => h.snippet.length), [76], 'first overflow stops adding hits');
+  assert.equal(tight.totalMatches, 4, 'counting continues past the char cap');
   assert.equal(tight.truncated, true);
 
   const two = await searchPages(index, root, 'aaa', { maxOutChars: 161 });
