@@ -103,14 +103,18 @@ test('buildToolDefs: four defs with expected names and required lists', () => {
     assert.ok(d.description.length > 40, `${d.name}: routing description present`);
     assert.equal(d.output.schema.type, 'object');
     assert.equal(d.output.schema.additionalProperties, true);
-    // Harness-real arity (live-session bug): createSuccessResult calls
-    // tool.output.render(exec.arguments, value) — args FIRST, the validated
-    // execute() result SECOND. One-arg (data)=>data.text receives ARGS and
-    // yields undefined → "output.render returned non-lossless JSON".
-    assert.equal(d.output.render({ repo: 'a/b' }, { ok: true, text: 'x' }), 'x', `${d.name}: render(args, value) passthrough`);
+    // Harness-real contract (live-session bug, rounds 2–3): the tool-output
+    // contract is output.render(args, value): ContentBlock[] — an ARRAY of
+    // typed blocks (harness tools do [{type:'text', text: …}]). A bare string
+    // crashes downstream contentHasImage's content.some(...) for every call.
+    assert.deepEqual(
+      d.output.render({ repo: 'a/b' }, { ok: true, text: 'x' }),
+      [{ type: 'text', text: 'x' }],
+      `${d.name}: render(args, value) → [text block]`,
+    );
     const deg = d.output.render({ repo: 'a/b' }, { ok: true });
-    assert.equal(typeof deg, 'string', `${d.name}: degenerate value renders a string, never undefined`);
-    assert.deepEqual(JSON.parse(deg), { ok: true });
+    assert.ok(Array.isArray(deg) && deg.length === 1 && deg[0].type === 'text', `${d.name}: degenerate value still one text block`);
+    assert.deepEqual(JSON.parse(deg[0].text), { ok: true });
     assert.equal(typeof d.execute, 'function');
   }
   assert.deepEqual(defs[0].parameters.required, ['repo']);
