@@ -5,8 +5,10 @@
  * deepwiki_search / deepwiki_ask) built by lib/tools.js, resolves config with
  * clamped defaults, and self-installs the bundled deepwiki-brief skill via
  * lib/skill-install.js AFTER registration — a sync failure can never block the
- * tools (Review Focus 4). No Web panel in v1; config arrives as the apply()
- * argument (the host wires the dsh.config schema in phase 2).
+ * tools (Review Focus 4). Phase 2 adds the Web panel backend: a /deepwiki/api
+ * route on webServer (lib/api.js + lib/manage.js) for listing, fetching,
+ * deleting and cleaning cached repos plus row-config editing. Config arrives
+ * as the apply() argument.
  */
 
 import fs from 'node:fs';
@@ -16,13 +18,15 @@ import { fileURLToPath } from 'node:url';
 
 import { buildToolDefs } from './lib/tools.js';
 import { syncSkill } from './lib/skill-install.js';
+import { createHandler, ApiError, sendJson } from './lib/api.js';
 
 // 'tools' only. Do NOT add 'log': no provider named 'log' exists in the host,
 // so declaring it parks activation in "pending (waiting for service: log)".
 // Logging goes through ctx.logger (Cordis built-in) via say() below; the real
 // ctx is a Proxy that throws on any non-injected prop read, so say() wraps
 // everything in try/catch — same house pattern as dsh-github-trending-masonry.
-export const inject = ['tools'];
+// 二期加入 'webServer'：本地面板（client.js）通过 /deepwiki/api 管理缓存仓库。
+export const inject = ['tools', 'webServer'];
 
 // Version + skill source resolved relative to this module, not process.cwd():
 // survives wherever the bundle gets installed.
@@ -32,6 +36,16 @@ const VERSION = JSON.parse(
   fs.readFileSync(new URL('./package.json', import.meta.url), 'utf8'),
 ).version;
 const SKILL_SRC = fileURLToPath(new URL('./skill/SKILL.md', import.meta.url));
+
+const API_PREFIX = '/deepwiki/api';
+
+// 与 parseNum 的钳位区间保持一致，面板据此画输入框。
+const CONFIG_DEFAULTS = { ttlDays: 7, pageMaxChars: 18000, askTimeoutMs: 90000 };
+const CONFIG_RANGES = {
+  ttlDays: [1, 90],
+  pageMaxChars: [1000, 60000],
+  askTimeoutMs: [5000, 300000],
+};
 
 function parseNum(value, def, lo, hi) {
   const parsed = typeof value === 'number' ? value : Number.parseInt(String(value ?? ''), 10);
@@ -77,9 +91,104 @@ export function apply(ctx, config = {}) {
   };
 
   // Registration first and synchronous: everything below must not be able to
-  // keep the tools from loading.
+  // keep the tools from loading. register() returns a disposal callback that
+  // MUST be wired into ctx.effect: without it the tools leak from the global
+  // registry when the fiber is disposed (plugin toggle off/on) and the next
+  // apply() dies with 'tool "deepwiki_fetch" is already registered' — the
+  // exact one-pack/index.js:641 pattern. Hostile ctx (no effect surface) must
+  // still activate: a leaked tool beats a dead entry.
   for (const def of buildToolDefs({ cacheRoot: dataDir, ttlDays, pageMaxChars, askTimeoutMs })) {
-    ctx.tools.register(def);
+    let dispose;
+    try {
+      dispose = ctx.tools.register(def);
+    } catch (err) {
+      // A duplicate here means a stale registration leaked from an activation
+      // predating this disposal wiring; keep the entry alive (panel + route
+      // below still register) and tell the user to restart the host once.
+      say('deepwiki tool ' + def.name + ' not re-registered: ' + (err && err.message ? err.message : err));
+      continue;
+    }
+    try {
+      if (typeof ctx.effect === 'function') {
+        ctx.effect(() => (typeof dispose === 'function' ? dispose : undefined), 'deepwiki: tool ' + def.name);
+      }
+    } catch {
+      /* effect read or run failed — activation continues */
+    }
+  }
+
+  // ---- 二期：面板 HTTP API（webServer 前缀路由，仿 one-pack 接线）----
+  // 同仓库并发抓取互斥：面板连点或两个会话同时 fetch，后到的收 409 IN_FLIGHT。
+  const inflight = new Set();
+  const acquireFetch = (key) => {
+    if (inflight.has(key)) return false;
+    inflight.add(key);
+    return true;
+  };
+  const releaseFetch = (key) => {
+    inflight.delete(key);
+  };
+
+  // 服务可能在 apply 之后才挂载：每次用时惰性 ctx.get，绝不缓存引用。
+  const optionalService = (name) => {
+    try {
+      return typeof ctx.get === 'function' ? ctx.get(name) : undefined;
+    } catch {
+      return undefined;
+    }
+  };
+
+  const saveConfig = async (patch) => {
+    let entry;
+    try {
+      entry = ctx.fiber ? ctx.fiber.entry : undefined;
+    } catch {
+      entry = undefined;
+    }
+    const editor = optionalService('configEditor');
+    if (!entry || !editor || typeof editor.edit !== 'function') {
+      throw new ApiError('CONFIG_UNAVAILABLE', 400, 'Configuration cannot be saved in this profile');
+    }
+    // 写普通字段会让宿主重启本插件：apply() 重跑，parseNum 二次钳位兜底。
+    await editor.edit(entry, (current) => ({ ...(current || {}), ...patch }));
+  };
+
+  const apiHandler = createHandler({
+    cacheRoot: dataDir,
+    version: VERSION,
+    getConfig: () => ({ ttlDays, pageMaxChars, askTimeoutMs }),
+    defaults: CONFIG_DEFAULTS,
+    ranges: CONFIG_RANGES,
+    saveConfig,
+    acquireFetch,
+    releaseFetch,
+  });
+
+  try {
+    ctx.effect(() => ctx.webServer.register({
+      kind: 'prefix',
+      path: API_PREFIX,
+      handler: async (req, res) => {
+        // 连接鉴权先行：被宿主拒绝的请求不进路由（照抄 one-pack）。
+        let rejected;
+        try {
+          const connection = optionalService('connection');
+          rejected = connection && typeof connection.requestRejection === 'function'
+            ? connection.requestRejection(req)
+            : undefined;
+        } catch {
+          rejected = undefined;
+        }
+        if (typeof rejected === 'number') {
+          sendJson(res, rejected, { ok: false, error: { code: 'forbidden', message: 'unauthorized' } });
+          return;
+        }
+        await apiHandler(req, res);
+      },
+    }), 'deepwiki: http api');
+  } catch (err) {
+    // 注册失败只降级面板，四个工具照常可用
+    say('deepwiki web api unavailable: ' + ((err && err.message) || err));
   }
 
   say(`dsh-deepwiki ready (data=${dataDir}, ttl=${ttlDays}d)`);

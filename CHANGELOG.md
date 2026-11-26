@@ -1,5 +1,40 @@
 # Changelog
 
+## 0.3.0 - 2026-11-24
+
+三期：主界面速览 + 搜索框一框两用（面板体验三条反馈落地）。
+
+- 「最近使用」宽度跟随搜索框：主界面内容统一收进一条 max-width 770px 的中栏（.dw-home-col），抓取框、速览卡、问答串、最近使用共享同一宽度
+- 搜索框自动去空白：输入内容先去掉全部空白再按 owner/repo 判定，「satori / ky」「 satori/ky 」都能正常抓取；识别不了的输入视为提问内容
+- 首次抓取后主界面出现「一句话结论 + 7 段式速览」：新增 lib/brief.js，纯本地（无网络无 LLM）按页标题把缓存页映射进 deepwiki-brief 技能的固定 7 段模板；Overview 首段作一句话结论，速览卡各段可折叠、标注来源页；已有缓存时首屏自动聚焦最新仓库
+- 搜索框即后续问答入口：聚焦仓库后占位符切换为提问提示，回车走新增 POST /ask —— 本地证据检索（取最长非停用词做单关键词检索，遵循 lib/search.js 行内 AND 语义）+ 上游 ask_wiki_question 单次尝试（与 deepwiki_ask 同裁定：不重试），上游不可用时降级为本地证据并标注来源
+- 后端新增 POST /brief、POST /ask 路由：只读缓存不占抓取锁，未缓存返回 404 NO_CACHE 绝不静默联网；createHandler deps 新增 loadIndex/buildBrief/searchPages/askQuestion 注入口，新增测试全部离线
+- zh/en 字典各新增 13 键（brief.*、qa.*、ask.btn、err.BAD_QUESTION），双语键集保持一致；仓库行点击聚焦，「换仓库」退出；测试新增 brief/api/client 三层用例
+
+## 0.2.0 - 2026-11-23
+
+二期：Web 面板 + 已缓存仓库管理。
+
+- 新增侧边栏「DeepWiki」面板：状态条（版本 / 缓存目录 / 仓库数 / 总占用）、抓取卡片（owner/repo，同步返回，命中新鲜缓存秒回）、仓库表格（页数 / 体积 / 抓取时间 / 新鲜度徽标：新鲜、即将过期、已过期、索引损坏），行内「刷新」「删除」，「清理过期缓存」「清空全部缓存」（二次确认），配置卡片（ttlDays / pageMaxChars / askTimeoutMs 保存后自动重启生效）
+- 后端：`/deepwiki/api` 路由（webServer prefix 注册），GET repos|config、POST fetch|delete|cleanup|config；信封 {ok}/{error.code}，同仓库并发抓取 409 IN_FLIGHT；lib/manage.js 路径双保险（repo 语法 + 解析目录必须落在缓存根内），临时目录与损坏索引行可列可删不可刷
+- 配置持久化走宿主 configEditor 写 profile 行配置（文档 configuration.md 路径）；不可用时返回 CONFIG_UNAVAILABLE 并在面板提示手改
+- 面板为宿主 __ModuleLoader__ 工厂 + slots（sidebar.panellist + main），样式仅用 --dsw-alias-* 主题令牌；页脚含反馈问题链接与作者署名；zh/en 双语字典
+- 面板视觉改版（安静的目录页）：主界面只剩页首状态行（汇总计数 + ↻/⚙ 图标按钮）、下划线抓取栏、仓库行列表（状态圆点 + 右对齐元信息 + 悬停浮现行内刷新/删除，无表格无常驻卡片）；配置与批量清理全部收进 ⚙ 设置弹窗（清理动作二次确认，弹窗同时只读展示缓存目录与版本）；仅用宿主 --dsw-alias-* 令牌，深色主题跟手；加载骨架、focus 可见、prefers-reduced-motion 降级
+- `inject` 从 ['tools'] 扩为 ['tools','webServer']；locale/{zh,en}.json 元信息、icon.svg、package.json exports/./client 与 dsh.client 装配声明补齐
+- 修复「插件关→开后面板消失」（真实根因在服务端）：`ctx.tools.register()` 返回的 dispose 被丢弃，fiber 销毁后四个工具滞留全局注册表，重新激活撞名抛 `tool "deepwiki_fetch" is already registered`，入口整体「未激活」，面板与路由一起消失。现按 one-pack 同款把每个 dispose 挂进 `ctx.effect` 清理，单个工具撞名也只告警不拖死入口；客户端 `apply` 同时补了半挂载 ctx 守卫（typeof effect、try/catch locale、字典回退内置表）。早前「宿主 bootstrap 已知限制」的判断有误，`immediately` 已回退为 true
+- 修复「拨动后 bundle 报 SyntaxError: Identifier 'NS' has already been declared」：宿主重复 eval 同一 bundle 文本时，顶层 const 声明在同一个全局作用域二次声明直接解析失败，factory 根本没机会再注册。client.js 全部声明（NS/API_BASE/CSS/ZH/EN/工具函数/组件）移入 factory 内部，顶层零绑定，与 one-pack 结构一致；新增同 realm 双 eval 回归测试
+- 首页改版（ChatGPT 式）：搜索框下方只列最近 3 个仓库（按抓取时间倒序，超过 3 个给「全部 N 个仓库 →」链接）；右上角新增历史缓存仓库入口（⏱），进入全量列表视图，左上角 ← 返回首页
+- 抓取栏改为 ChatGPT 式胶囊：输入无边框内嵌于大圆角容器，发送圆形图标按钮嵌在胶囊右端（不再外挂独立按钮），聚焦时整框品牌色光晕；页面内容区随窗口伸缩（内边距 clamp(24px,5vw,88px)），胶囊本身定宽 768px 水平居中——对齐参考界面，不随窗口横向拉长；发送按钮拆出独立类 dw-fetch-btn（40px 正圆，此前误用 dw-primary 会把设置弹窗的保存按钮也变成圆形，已回正）；实测宿主把 button 圆角压成 ~14px（40px 按钮顶边平段 12px）且样式表 !important 不生效，胶囊 999px / 按钮 50% 圆角最终由 Panel 每次渲染后的 useEffect 主动 `document.querySelectorAll(...).style.setProperty('border-radius', v, 'important')` 写回行内样式（宿主 React 可能不执行 ref 回调，且宿主 button 圆角覆盖优先级高于单类选择器，实测样式表 !important 仍被压回 14px；行内+important 才是优先级天花板），端头为标准半圆；实测行内 !important 仍压不住（宿主疑似整体接管 `<button>` 渲染，包壳自带圆角背景），发送键最终改为 `span[role=button]`（tabIndex/aria-disabled/onKeyDown Enter+Space 齐备，busy 时 pointer 屏蔽），绕开宿主对 button 的一切处理；`.dw-fetch-btn` 增加 cursor:pointer、focus-visible 光晕，禁用态选择器改 `[aria-disabled="true"]`；同轮插入 focus-visible 规则时把 `.dw-fetch-btn` 拦腰截断（孤立尾段 background/display 被浏览器丢弃）导致 span 无背景「按钮消失」，已重建为单条完整规则；圆角兜底 effect 补 deps 数组（防宿主 React shim 跳过无依赖数组的 effect）；终极方案改走与 border-radius 无关的绘制层——胶囊加 `clip-path:inset(0 round 999px) !important`、按钮用 `radial-gradient(circle farthest-side … 0 99%,transparent 100%)` 画品牌色圆（border-radius 被宿主压回也不影响视觉形状），effect 同步 setProperty clip-path；面板临时加诊断行（胶囊下方小字显示 effect 执行次数 n、两元素 computed border-radius、按钮 inline radius），据截图反馈后可移除
+- 圆角问题收官（用户确认「这次确实圆了」，diag n=4 证明带 deps 的 effect 正常执行，computed fetch=999px / btn=50%）：诊断行与 diagN/setDiag 脚手架已删除，clip-path 兜底与行内写回保留。背景毛玻璃升级为 Apple 液态玻璃（用户给了 iOS 控件参考图，首版「效果不明显」——纯深色底上 blur 无内容可糊）：面板底铺三团品牌色/暖橙 radial 环境光给玻璃提供可模糊的彩色；胶囊=白色渐变叠层(13%→5%)+blur(28px) saturate(180%)+高光描边(白26%混 border-l2)+顶部 inset 反光+双层柔影；focus 态保玻璃加品牌 ring；按钮加 inset 高光+品牌色投影；弹窗 10%→3% 白叠层+blur(30px)+inset 反光+16px 圆角；均带 -webkit- 前缀。同时撤掉 clip-path 兜底（diag 证明 computed border-radius 已生效，clip-path 反而裁掉了投影与光晕），effect 只写回圆角
+- 液态玻璃首版反馈「边缘非常模糊、按钮锯齿、又不圆」（浅色主题截图实测：胶囊端头其实已是 27px 标准半圆，「不圆/模糊」全部来自 30px 大投影 + 28px backdrop-blur 在浅色底上糊掉了轮廓；按钮是 radial-gradient 99%→100% 硬停 0.2px 过渡产生锯齿）。修正：按钮回归纯色背景（border-radius 裁剪自带抗锯齿），hover 同步纯色；胶囊投影降到 6px/16px+.10 与 1px/3px+.08，backdrop blur 28→18 saturate 180→150；focus 投影 8px/20px+.12；面板环境光 blob 透明度减半（9%/7%/6%）适配浅色主题
+- 暗色主题下「按钮和搜索框又不是标准圆」（像素实测：按钮 40px 圆角方块 r≈13、胶囊端头 r≈20）：定位 effect 行内样式只在挂载那次渲染存活——宿主换主题会重建 DOM 节点，deps 未变 effect 不再跑，行内圆角随旧节点一起丢失。结论：只有样式表规则（类选择器）能跨节点重建存活。clip-path 恢复进样式表复合规则（inset(0 round 999px)/circle(50%)，均 !important）作为形状保证层，effect 同时写回 radius+clip-path 双保险；被 clip 裁不到的外投影/外光圈全部换成 inset（胶囊顶部高光、focus 改 inset 2px 品牌内光环、按钮 inset 高光 + focus inset 白环），玻璃观感不再依赖会被裁的层
+- 双主题截图反馈两处：①「待输入情况下橙色阴影很奇怪，不要跟随强调色」——focus-within 的描边/内环原用品牌色（该宿主主题品牌=橙色），改为中性：描边 `color-mix(label-primary 38%, border-l2)`、内环 `inset 0 0 0 1.5px label-primary 10%`；②「白色背景下搜索框左右半圆几乎不可见」——胶囊描边原被白 26% 混薄、填充仅 30% 透明，浅色底整体隐形；改回 border-l2 实描边 + 72% 半实填充（focus 82%），玻璃感靠 blur(18px)+inset 高光维持，两主题端头轮廓均清晰；后续反馈浅色下仍看不见左右边框——border-l2 token 在浅色主题本身接近白色，描边改为 `color-mix(label-primary 26%, border-l2)` 自适应中性色（浅色变灰、深色变亮）
+- 「两侧圆弧上半下半不可见」（右端裁图像素图定位：弧线只剩中段竖线）：宿主把胶囊 div 的 border-radius 压到 ~20px（优先级高于我们类选择器 !important），而样式表 clip-path 999px 照常生效——小半径描边弧的上下半段落在大半径裁剪轮廓之外被裁掉，只剩中段。修复：胶囊与发送按钮 JSX 加 id（dsh-dw-fetch / dsh-dw-fetch-btn），CSS 增加 `#id { border-radius:999px/50% !important }` id 级规则压过宿主类级覆盖；半径与 clip 轮廓一致后裁断消失，effect 行内写回继续作为第三层保险
+- id 级规则实测仍无变化 → 判定宿主覆盖是渲染器在节点创建时写的行内 !important（样式表任何权重都赢不了行内 important），级联路线终结。架构改为「轮廓与 border-radius 彻底解耦」：胶囊自身 border 移除（半截弧正是被 clip 裁掉的 border），新增外层 .dw-fetch-wrap（定宽 770、居中），用 `filter:drop-shadow(0 0 1px label-primary 34%)` 沿 clip-path 后的真实胶囊轮廓描出 1px 完整边线（drop-shadow 跟随裁剪后的像素，与被压小的 border-radius 无关），focus-within 提亮到 55%；胶囊填充形状继续由样式表 clip-path 保证。按钮维持 clip-path circle 正圆
+- 面板细节调整：页首固定顶部，搜索框随剩余视口垂直居中（内容变长自动回落为常规排布）；移除「按 Enter 抓取」提示；反馈问题与作者署名页脚移入 ⚙ 弹窗底部；侧边栏与面板标题统一为 DeepWiki
+- 测试 112 → 151：manage 9、api 13、panel 装配（hostile ctx 不影响四工具注册）7、client 沙箱冒烟 6（字典键对齐、slot 注册、页脚渲染）
+- 速览技能与四工具行为无变化；发布暂不进行（本地验证版）
+
 ## 0.1.0 - 2026-11-20
 
 - 首个版本：DeepWiki 只读消费四件套——`deepwiki_fetch`（抓取 + 落盘切页缓存，7 天新鲜期）、`deepwiki_page`（按页号/标题读取，超长自动分页续读）、`deepwiki_search`（缓存内多关键词 AND 检索）、`deepwiki_ask`（官方问答兜底，默认 90 秒超时不重试）。

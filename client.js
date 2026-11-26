@@ -1,0 +1,952 @@
+// dsh-deepwiki 客户端面板（二期）。经 __ModuleLoader__ 注册；React 由宿主 require 提供。
+// 约定：所有类名 dw- 前缀；颜色只用 --dsw-alias-* 主题变量；不 import 宿主 UI 包。
+
+// ==== 装载外壳：宿主在浏览器里 eval 本文件并注入 require ==== 
+;(function boot() {
+  if (typeof window === 'undefined' || !window.__ModuleLoader__) return
+  try {
+    window.__ModuleLoader__.load({
+      id: 'dsh-deepwiki',
+      factory(require) {
+        const React = require('react')
+        const h = React.createElement
+        const { useState, useEffect, useCallback } = React
+
+        const NS = 'dsh-deepwiki'
+        const API_BASE = '/deepwiki/api'
+        const REPO_URL = 'https://github.com/wzvx/dsh-deepwiki'
+        const ISSUES_URL = REPO_URL + '/issues'
+        const AUTHOR_NAME = 'wzvx'
+
+        const CSS = `
+        .dw-panel { height:100%; overflow:auto; background:radial-gradient(42% 34% at 16% 6%,color-mix(in srgb,var(--dsw-alias-brand-primary,#315cfa) 9%,transparent),transparent 70%),radial-gradient(38% 30% at 88% 26%,color-mix(in srgb,#ff9a5c 7%,transparent),transparent 70%),radial-gradient(46% 38% at 60% 92%,color-mix(in srgb,var(--dsw-alias-brand-primary,#315cfa) 6%,transparent),transparent 72%),linear-gradient(180deg,color-mix(in srgb,var(--dsw-alias-bg-layer-1,#fafafc) 55%,transparent),color-mix(in srgb,var(--dsw-alias-bg-base,#ffffff) 72%,transparent)); backdrop-filter:blur(22px) saturate(150%); -webkit-backdrop-filter:blur(22px) saturate(150%); color:var(--dsw-alias-label-primary,#20202a); font:13px/1.7 -apple-system,BlinkMacSystemFont,"Segoe UI",system-ui,"PingFang SC","Microsoft YaHei",sans-serif; }
+        .dw-shell { display:flex; flex-direction:column; min-height:100%; width:100%; box-sizing:border-box; padding:28px clamp(24px,5vw,88px) 20px; }
+        .dw-top { display:flex; align-items:center; gap:9px; }
+        .dw-mark { display:inline-flex; align-items:center; justify-content:center; width:28px; height:28px; border-radius:8px; background:var(--dsw-alias-bg-layer-2,#f5f5f8); color:var(--dsw-alias-brand-primary,#315cfa); flex:none; }
+        .dw-h1 { margin:0; font-size:15px; font-weight:650; letter-spacing:.1px; }
+        .dw-top-act { margin-left:auto; display:flex; align-items:center; gap:4px; }
+        .dw-sum { font-size:11.5px; color:var(--dsw-alias-label-caption,#8b8b97); margin-right:6px; white-space:nowrap; }
+        .dw-sub { margin:3px 0 0 37px; font-size:11.5px; color:var(--dsw-alias-label-caption,#8b8b97); }
+        .dw-ico { display:inline-flex; align-items:center; justify-content:center; width:28px; height:28px; border:0; border-radius:8px; background:transparent; color:var(--dsw-alias-label-secondary,#4a4a55); cursor:pointer; }
+        .dw-ico:hover { background:var(--dsw-alias-bg-layer-2,#f5f5f8); color:var(--dsw-alias-label-primary,#20202a); }
+        .dw-ico:focus-visible { outline:2px solid var(--dsw-alias-brand-primary,#315cfa); outline-offset:1px; }
+        .dw-msg { margin:16px 0 0; padding:8px 12px; border-radius:8px; font-size:12.5px; background:var(--dsw-alias-bg-layer-2,#f5f5f8); }
+        .dw-msg-info { color:var(--dsw-alias-label-secondary,#4a4a55); }
+        .dw-msg-success { color:var(--dsw-alias-state-success-primary,#1a7f4b); background:color-mix(in srgb,var(--dsw-alias-state-success-primary,#1a7f4b) 8%,transparent); }
+        .dw-msg-error { color:var(--dsw-alias-state-error-primary,#c62f2f); background:color-mix(in srgb,var(--dsw-alias-state-error-primary,#c62f2f) 7%,transparent); }
+        .dw-fetch-wrap { align-self:center; margin:auto 0 0; width:100%; max-width:770px; box-sizing:border-box; filter:drop-shadow(0 0 1px color-mix(in srgb,var(--dsw-alias-label-primary,#20202a) 34%,transparent)); }
+        .dw-fetch-wrap:focus-within { filter:drop-shadow(0 0 1px color-mix(in srgb,var(--dsw-alias-label-primary,#20202a) 55%,transparent)); }
+        .dw-fetch { display:flex; align-items:center; gap:8px; width:100%; box-sizing:border-box; padding:6px 6px 6px 20px; border:0; border-radius:999px !important; background:linear-gradient(180deg,rgba(255,255,255,.10),rgba(255,255,255,.04)),color-mix(in srgb,var(--dsw-alias-bg-layer-1,#fafafc) 72%,transparent); backdrop-filter:blur(18px) saturate(150%); -webkit-backdrop-filter:blur(18px) saturate(150%); box-shadow:inset 0 1px 0 rgba(255,255,255,.22), inset 0 -1px 0 rgba(255,255,255,.05); transition:border-color .14s ease, box-shadow .14s ease, background .14s ease; }
+        .dw-fetch:focus-within { background:linear-gradient(180deg,rgba(255,255,255,.12),rgba(255,255,255,.05)),color-mix(in srgb,var(--dsw-alias-bg-layer-1,#fafafc) 82%,transparent); box-shadow:inset 0 1px 0 rgba(255,255,255,.26), inset 0 0 0 1.5px color-mix(in srgb,var(--dsw-alias-label-primary,#20202a) 10%,transparent); }
+#dsh-dw-fetch { border-radius:999px !important; }
+        #dsh-dw-fetch-btn { border-radius:50% !important; }
+        .dw-shell .dw-fetch { border-radius:999px !important; clip-path:inset(0 round 999px) !important; }
+        .dw-shell .dw-fetch .dw-fetch-btn { border-radius:50% !important; clip-path:circle(50% at 50% 50%) !important; }
+        .dw-input { flex:1; min-width:0; height:38px; border:0; background:transparent; color:inherit; font:14px/1 ui-monospace,SFMono-Regular,Consolas,monospace; padding:0; }
+        .dw-input:focus { outline:none; }
+        .dw-input::placeholder { color:var(--dsw-alias-label-tertiary,#9a9aa6); }
+        .dw-primary { height:36px; padding:0 18px; border:0; border-radius:10px; background:var(--dsw-alias-brand-primary,#315cfa); color:#ffffff; display:inline-flex; align-items:center; justify-content:center; cursor:pointer; flex:none; transition:background .14s ease, transform .1s ease; }
+        .dw-fetch-btn { flex:none; width:40px; height:40px; padding:0; border:0; border-radius:50% !important; background:var(--dsw-alias-brand-primary,#315cfa); color:#ffffff; display:inline-flex; align-items:center; justify-content:center; cursor:pointer; user-select:none; -webkit-user-select:none; outline:none; box-shadow:inset 0 1px 0 rgba(255,255,255,.30); }
+        .dw-fetch-btn:focus-visible { box-shadow:inset 0 1px 0 rgba(255,255,255,.30), inset 0 0 0 2px rgba(255,255,255,.55); }
+        .dw-primary:hover:not(:disabled) { background:var(--dsw-alias-button-primary-hover,#2a4fd8); }
+        .dw-fetch-btn:hover:not([aria-disabled="true"]) { background:var(--dsw-alias-button-primary-hover,#2a4fd8); }
+        .dw-primary:active:not(:disabled), .dw-fetch-btn:active:not([aria-disabled="true"]) { transform:scale(.94); }
+        .dw-primary:disabled, .dw-fetch-btn[aria-disabled="true"] { opacity:.5; cursor:default; }
+        .dw-list { margin-top:10px; margin-bottom:auto; }
+        .dw-sec-label { display:flex; align-items:baseline; justify-content:space-between; margin:16px 0 0; padding:0 2px; font-size:11.5px; font-weight:600; letter-spacing:.3px; color:var(--dsw-alias-label-secondary,#71717c); }
+        .dw-link { background:none; border:0; padding:0; margin:0; font:inherit; font-weight:400; color:var(--dsw-alias-link,#315cfa); cursor:pointer; }
+        .dw-link:hover { text-decoration:underline; }
+        .dw-row { display:flex; align-items:center; gap:10px; padding:11px 8px; border-radius:8px; }
+        .dw-row + .dw-row { border-top:1px solid var(--dsw-alias-border-l2,#ececf2); }
+        .dw-row:hover { background:var(--dsw-alias-bg-layer-1,#fafafc); }
+        .dw-dot { width:7px; height:7px; border-radius:50%; background:var(--dsw-alias-label-dimmed,#b0b0ba); flex:none; }
+        .dw-dot-fresh { background:var(--dsw-alias-state-success-primary,#1a7f4b); }
+        .dw-dot-expiring { background:var(--dsw-alias-state-warn-primary,#a06a00); }
+        .dw-dot-expired { background:transparent; border:1.5px solid var(--dsw-alias-label-dimmed,#b8b8c2); box-sizing:border-box; }
+        .dw-dot-corrupt { background:var(--dsw-alias-state-error-primary,#c62f2f); }
+        .dw-row-name { font:600 12.5px/1.5 ui-monospace,SFMono-Regular,Consolas,monospace; color:var(--dsw-alias-label-primary,#20202a); min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+        .dw-row-state { flex:none; width:62px; font-size:11.5px; color:var(--dsw-alias-label-tertiary,#6b6b76); }
+        .dw-row-meta { flex:none; font-size:11.5px; color:var(--dsw-alias-label-caption,#8b8b97); font-variant-numeric:tabular-nums; white-space:nowrap; margin-left:auto; }
+        .dw-row-act { flex:none; display:inline-flex; gap:2px; opacity:0; transition:opacity .12s ease; }
+        .dw-row:hover .dw-row-act, .dw-row:focus-within .dw-row-act { opacity:1; }
+        .dw-act-btn { display:inline-flex; align-items:center; justify-content:center; width:24px; height:24px; border:0; border-radius:6px; background:transparent; color:var(--dsw-alias-label-secondary,#4a4a55); cursor:pointer; }
+        .dw-act-btn:hover:not(:disabled) { background:var(--dsw-alias-bg-layer-2,#f5f5f8); color:var(--dsw-alias-brand-primary,#315cfa); }
+        .dw-act-del:hover:not(:disabled) { color:var(--dsw-alias-state-error-primary,#c62f2f); }
+        .dw-act-btn:disabled { opacity:.4; cursor:default; }
+        .dw-skel { display:block; height:12px; border-radius:4px; background:var(--dsw-alias-bg-skeleton,#eeeef3); animation:dw-shimmer 1.4s ease-in-out infinite; }
+        .dw-skel-a { width:44%; } .dw-skel-b { width:58%; } .dw-skel-c { width:36%; }
+        .dw-empty { margin:40px 0; text-align:center; color:var(--dsw-alias-label-caption,#8b8b97); font-size:12.5px;  margin-bottom:auto; }
+        .dw-empty svg { opacity:.45; margin-bottom:8px; }
+        .dw-modal-mask { position:fixed; inset:0; z-index:50; display:flex; align-items:center; justify-content:center; background:var(--dsw-alias-bg-overlay,rgba(20,20,30,.4)); backdrop-filter:blur(6px); -webkit-backdrop-filter:blur(6px); animation:dw-fade .14s ease-out; }
+        .dw-modal { width:420px; max-width:calc(100vw - 40px); max-height:calc(100vh - 60px); overflow:auto; background:linear-gradient(180deg,rgba(255,255,255,.10),rgba(255,255,255,.03)),color-mix(in srgb,var(--dsw-alias-bg-layer-1,#ffffff) 55%,transparent); backdrop-filter:blur(30px) saturate(180%); -webkit-backdrop-filter:blur(30px) saturate(180%); border:1px solid color-mix(in srgb,#ffffff 20%,var(--dsw-alias-border-l2,#e3e3ea)); border-radius:16px; box-shadow:inset 0 1px 0 rgba(255,255,255,.20), 0 18px 48px var(--dsw-alias-bg-overlay,rgba(15,15,25,.35)); animation:dw-rise .16s cubic-bezier(.2,.8,.2,1); }
+        .dw-modal-wide { width:460px; }
+        .dw-dhead { display:flex; align-items:center; padding:16px 20px 0; }
+        .dw-dhead h2 { margin:0; font-size:14px; font-weight:650; }
+        .dw-dhead .dw-ico { margin-left:auto; }
+        .dw-dbody { padding:6px 20px 4px; }
+        .dw-sfield { display:flex; align-items:center; justify-content:space-between; gap:14px; padding:8px 0; }
+        .dw-slabel { font-size:12.5px; color:var(--dsw-alias-label-secondary,#4a4a55); }
+        .dw-snote { display:block; font-size:11px; color:var(--dsw-alias-label-dimmed,#b0b0ba); margin-top:2px; }
+        .dw-sinput { width:120px; height:30px; border:1px solid var(--dsw-alias-border-l2,#dcdce4); border-radius:8px; background:var(--dsw-alias-bg-base,#ffffff); color:inherit; font:12.5px/1 ui-monospace,SFMono-Regular,Consolas,monospace; padding:0 10px; text-align:right; flex:none; }
+        .dw-sinput:focus { outline:none; border-color:var(--dsw-alias-brand-primary,#315cfa); }
+        .dw-dfoot { padding:10px 0 4px; }
+        .dw-hint { font-size:11px; line-height:1.6; color:var(--dsw-alias-label-dimmed,#b0b0ba); }
+        .dw-sep { height:1px; background:var(--dsw-alias-border-l2,#ececf2); margin:14px 0; }
+        .dw-meta-row { display:flex; justify-content:space-between; gap:14px; padding:5px 0; font-size:12px; }
+        .dw-meta-k { color:var(--dsw-alias-label-tertiary,#6b6b76); flex:none; }
+        .dw-meta-v { color:var(--dsw-alias-label-secondary,#4a4a55); font:11.5px/1.6 ui-monospace,SFMono-Regular,Consolas,monospace; text-align:right; overflow-wrap:anywhere; }
+        .dw-sec-title { font-size:11px; font-weight:600; letter-spacing:.3px; color:var(--dsw-alias-label-caption,#8b8b97); margin:2px 0 8px; }
+        .dw-maint { display:flex; gap:10px; }
+        .dw-text { border:0; background:transparent; padding:4px 2px; font-size:12.5px; color:var(--dsw-alias-label-secondary,#4a4a55); cursor:pointer; border-radius:6px; }
+        .dw-text:hover:not(:disabled) { color:var(--dsw-alias-brand-primary,#315cfa); }
+        .dw-text-del:hover:not(:disabled) { color:var(--dsw-alias-state-error-primary,#c62f2f); }
+        .dw-text:disabled { opacity:.4; cursor:default; }
+        .dw-modal h3 { margin:16px 20px 0; display:flex; align-items:center; gap:8px; font-size:13.5px; font-weight:650; }
+        .dw-modal p { margin:8px 20px 0; font-size:12.5px; line-height:1.7; color:var(--dsw-alias-label-secondary,#4a4a55); }
+        .dw-modal-row { display:flex; justify-content:flex-end; gap:8px; padding:14px 20px 16px; }
+        .dw-btn { height:30px; padding:0 14px; border:1px solid var(--dsw-alias-border-l2,#dcdce4); border-radius:8px; background:var(--dsw-alias-bg-layer-2,#f5f5f8); color:var(--dsw-alias-label-primary,#20202a); font-size:12.5px; cursor:pointer; }
+        .dw-btn:hover:not(:disabled) { border-color:var(--dsw-alias-brand-primary,#315cfa); color:var(--dsw-alias-brand-primary,#315cfa); }
+        .dw-btn-danger-solid { background:var(--dsw-alias-state-error-primary,#c62f2f); border-color:transparent; color:#ffffff; }
+        .dw-btn-danger-solid:hover:not(:disabled) { color:#ffffff; border-color:transparent; opacity:.9; }
+        .dw-btn:disabled { opacity:.5; cursor:default; }
+        .dw-spin { display:inline-block; width:13px; height:13px; box-sizing:border-box; border:2px solid color-mix(in srgb,currentColor 30%,transparent); border-top-color:currentColor; border-radius:50%; animation:dw-kfx .8s linear infinite; vertical-align:-2px; }
+        .dw-spin-inv { border-color:rgba(255,255,255,.35); border-top-color:#ffffff; }
+        @keyframes dw-kfx { to { transform:rotate(360deg); } }
+        @keyframes dw-shimmer { 0%,100% { opacity:.55; } 50% { opacity:1; } }
+        @keyframes dw-fade { from { opacity:0; } }
+        @keyframes dw-rise { from { opacity:0; transform:translateY(8px) scale(.985); } }
+        .dw-foot { margin-top:26px; padding-top:12px; border-top:1px solid var(--dsw-alias-border-l2,#ececf2); display:flex; align-items:center; justify-content:space-between; gap:12px; flex-wrap:wrap; font-size:11.5px; color:var(--dsw-alias-label-caption,#8b8b97); }
+        .dw-foot a { color:inherit; text-decoration:none; display:inline-flex; align-items:center; gap:5px; }
+        .dw-foot a:hover { color:var(--dsw-alias-brand-primary,#315cfa); }
+        .dw-foot-credit { display:inline-flex; align-items:center; gap:6px; }
+        .dw-foot-avatar { width:16px; height:16px; border-radius:50%; vertical-align:middle; }
+        .dw-italic { font-style:italic; }
+        .dw-home-col { align-self:center; width:100%; max-width:770px; box-sizing:border-box; display:flex; flex-direction:column; margin-top:auto; }
+        .dw-home-col > .dw-fetch-wrap { align-self:stretch; max-width:none; margin:0; }
+        .dw-home-col .dw-list { margin-bottom:0; }
+        .dw-home-col .dw-empty { margin:26px 0 44px; }
+        .dw-row-focus { background:color-mix(in srgb,var(--dsw-alias-brand-primary,#315cfa) 6%,transparent); }
+        .dw-brief { margin-top:16px; border:1px solid var(--dsw-alias-border-l2,#ececf2); border-radius:12px; padding:12px 14px 10px; background:color-mix(in srgb,var(--dsw-alias-bg-layer-1,#fafafc) 60%,transparent); }
+        .dw-brief-head { display:flex; align-items:center; gap:8px; font-size:11.5px; font-weight:600; letter-spacing:.3px; color:var(--dsw-alias-label-secondary,#71717c); }
+        .dw-brief-repo { font:600 12px/1.5 ui-monospace,SFMono-Regular,Consolas,monospace; color:var(--dsw-alias-label-primary,#20202a); min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+        .dw-brief-exit { flex:none; margin-left:auto; }
+        .dw-brief-concl { margin:10px 0 2px; font-size:13px; line-height:1.65; font-weight:550; color:var(--dsw-alias-label-primary,#20202a); }
+        .dw-brief-sec { border-top:1px solid var(--dsw-alias-border-l2,#ececf2); margin-top:8px; padding-top:2px; }
+        .dw-brief-sec summary { display:flex; align-items:baseline; gap:7px; cursor:pointer; list-style:none; font-size:12px; font-weight:600; color:var(--dsw-alias-label-secondary,#4a4a55); padding:5px 0; }
+        .dw-brief-sec summary::-webkit-details-marker { display:none; }
+        .dw-brief-sec summary:hover { color:var(--dsw-alias-brand-primary,#315cfa); }
+        .dw-brief-num { flex:none; font-size:10.5px; color:var(--dsw-alias-label-dimmed,#b0b0ba); font-variant-numeric:tabular-nums; }
+        .dw-brief-pages { margin-left:auto; flex:none; font-size:10.5px; color:var(--dsw-alias-label-caption,#8b8b97); }
+        .dw-brief-body { white-space:pre-wrap; overflow-wrap:anywhere; font-size:12px; line-height:1.7; color:var(--dsw-alias-label-secondary,#4a4a55); margin:2px 0 8px; max-height:260px; overflow:auto; }
+        .dw-brief-loading { display:flex; align-items:center; gap:8px; margin-top:16px; font-size:12px; color:var(--dsw-alias-label-tertiary,#9a9aa6); }
+        .dw-qa { margin-top:14px; display:flex; flex-direction:column; gap:10px; }
+        .dw-qa-clear { align-self:flex-end; }
+        .dw-qa-item { border:1px solid var(--dsw-alias-border-l2,#ececf2); border-radius:12px; padding:10px 12px 12px; background:color-mix(in srgb,var(--dsw-alias-bg-base,#ffffff) 55%,transparent); }
+        .dw-qa-q { font-size:12.5px; font-weight:600; color:var(--dsw-alias-label-primary,#20202a); }
+        .dw-qa-src { margin-top:6px; font-size:10.5px; color:var(--dsw-alias-label-caption,#8b8b97); }
+        .dw-qa-a { margin-top:6px; white-space:pre-wrap; overflow-wrap:anywhere; font-size:12px; line-height:1.7; color:var(--dsw-alias-label-secondary,#4a4a55); max-height:320px; overflow:auto; }
+        .dw-qa-ev { margin-top:8px; }
+        .dw-qa-ev-t { font-size:10.5px; font-weight:600; letter-spacing:.3px; color:var(--dsw-alias-label-tertiary,#6b6b76); }
+        .dw-qa-ev-item { margin-top:4px; font-size:11.5px; line-height:1.6; white-space:pre-wrap; overflow-wrap:anywhere; color:var(--dsw-alias-label-tertiary,#6b6b76); }
+        .dw-qa-ev-n { font:600 11px/1 ui-monospace,SFMono-Regular,Consolas,monospace; color:var(--dsw-alias-link,#315cfa); }
+        .dw-qa-note { margin-top:6px; font-size:11px; line-height:1.6; color:var(--dsw-alias-state-warn-primary,#a06a00); }
+        @media (max-width:640px) { .dw-shell { padding:18px 14px; } .dw-row-state { display:none; } }
+        @media (prefers-reduced-motion:reduce) { *, *::before, *::after { animation-duration:.01ms !important; animation-iteration-count:1 !important; transition-duration:.01ms !important; } }
+        `
+
+        // ==== i18n：扁平字典，zh/en 键集一致（smoke 测试校验）====
+        const ZH = {
+          'settings': '设置',
+          'settings.close': '关闭',
+          'settings.dataDir': '缓存目录',
+          'settings.version': '版本',
+          'settings.maintenance': '维护',
+          history: '历史缓存仓库',
+          'history.more': '全部 {n} 个仓库 →',
+          recent: '最近使用',
+          back: '返回',
+          'row.pages': '{n} 页',
+          nav: 'DeepWiki',
+          title: 'DeepWiki',
+          subtitle: '管理已缓存的 GitHub 仓库 wiki，供 agent 离线速读',
+          'status.version': '版本',
+          'status.dataDir': '缓存目录',
+          'status.repos': '仓库',
+          'status.bytes': '占用',
+          'fetch.title': '抓取仓库',
+          'fetch.placeholder': 'owner/repo',
+          'fetch.btn': '抓取',
+          'fetch.busy': '抓取中，通常需要 5–30 秒…',
+          'fetch.invalid': '格式应为 owner/repo（只允许字母、数字、点、下划线、连字符）',
+          'fetch.ok': '{repo} 已就绪（{pages} 页）',
+          'table.count': '{n} 个仓库',
+          'table.title': '已缓存仓库',
+          'table.empty': '还没有缓存。输入 owner/repo 抓取第一个仓库。',
+          'table.reload': '刷新列表',
+          'col.repo': '仓库',
+          'col.pages': '页数',
+          'col.bytes': '大小',
+          'col.fetched': '抓取时间',
+          'col.age': '距今',
+          'col.status': '状态',
+          'col.actions': '操作',
+          'badge.fresh': '新鲜',
+          'badge.expiring': '将过期',
+          'badge.expired': '已过期',
+          'badge.corrupt': '索引损坏',
+          'age.days': '{d} 天',
+          'act.refresh': '重新抓取',
+          'act.delete': '删除',
+          'act.cancel': '取消',
+          'act.confirm': '确认',
+          'modal.delete.title': '删除缓存',
+          'modal.delete.text': '确定删除 {repo} 的全部缓存页面？agent 将无法再离线读取它。',
+          'modal.cleanupExpired.title': '清理过期缓存',
+          'modal.cleanupExpired.text': '删除所有超过 TTL 的缓存仓库？新鲜缓存会保留。',
+          'modal.cleanupAll.title': '清空全部缓存',
+          'modal.cleanupAll.text': '删除全部已缓存仓库（包括新鲜的）。此操作不可撤销。',
+          'cleanup.expired': '清理过期',
+          'cleanup.all': '清空全部',
+          'cleanup.result': '已删除 {removed} 个，保留 {kept} 个',
+          'config.title': '插件配置',
+          'config.ttl': '缓存有效期（天）',
+          'config.pageMax': '单页最大字符',
+          'config.ask': '官方问答超时（毫秒）',
+          'config.save': '保存配置',
+          'config.savedBanner': '已写入配置，插件即将重启生效',
+          'config.hint': '取值范围：{r}；越界或非整数会被拒绝。dataDir 只读展示——挪动目录会让现有缓存失联。',
+          'config.unavailable': '当前 profile 不支持从面板写配置，请手动编辑配置文件中的 deepwiki 段。',
+          'err.NETWORK': '网络错误：面板请求没有到达插件',
+          'err.BAD_REPO': '仓库名不合法',
+          'err.IN_FLIGHT': '该仓库正在抓取中，请稍候',
+          'err.NOT_INDEXED': 'DeepWiki 尚未收录该仓库，可稍后再试或换仓库',
+          'err.NO_CACHE': '该仓库没有缓存',
+          'err.TOO_LARGE': '该仓库文档过大，已拒绝缓存',
+          'err.BAD_MODE': '内部错误：清理模式不合法',
+          'err.UPSTREAM': 'DeepWiki 上游暂时不可用，稍后再试',
+          'err.BAD_CONFIG': '配置项必须是范围内的整数',
+          'err.NO_FIELDS': '没有需要保存的改动',
+          'err.bad-response': '插件返回了无法解析的响应',
+          'err.internal': '插件内部错误：{msg}',
+          'err.BAD_QUESTION': '问题太短，再多写几个字',
+          'brief.title': '速览',
+          'brief.loading': '正在生成速览…',
+          'brief.exit': '换仓库',
+          'brief.empty': '缓存里没有可摘录的内容',
+          'ask.btn': '提问',
+          'qa.placeholder': '向 {repo} 提问…（输入 owner/repo 可换仓库）',
+          'qa.noRepo': '先抓取一个仓库（或点击下方列表中的仓库），再用这个框提问',
+          'qa.asking': '正在回答…',
+          'qa.source.upstream': 'DeepWiki 官方回答',
+          'qa.source.local': '本地缓存回答（官方问答暂不可用）',
+          'qa.evidence': '本地证据',
+          'qa.clear': '清空问答',
+          feedback: '反馈问题',
+          developedBy: 'Developed by',
+        }
+        const EN = {
+          'settings': 'Settings',
+          'settings.close': 'Close',
+          'settings.dataDir': 'Cache directory',
+          'settings.version': 'Version',
+          'settings.maintenance': 'Maintenance',
+          history: 'Cached repos',
+          'history.more': 'All {n} repos →',
+          recent: 'Recent',
+          back: 'Back',
+          'row.pages': '{n} pages',
+          nav: 'DeepWiki',
+          title: 'DeepWiki',
+          subtitle: 'Manage cached GitHub repo wikis for offline agent reading',
+          'status.version': 'Version',
+          'status.dataDir': 'Cache dir',
+          'status.repos': 'Repos',
+          'status.bytes': 'Size',
+          'fetch.title': 'Fetch a repo',
+          'fetch.placeholder': 'owner/repo',
+          'fetch.btn': 'Fetch',
+          'fetch.busy': 'Fetching, usually 5-30s...',
+          'fetch.invalid': 'Expected owner/repo (letters, digits, dot, underscore, hyphen)',
+          'fetch.ok': '{repo} ready ({pages} pages)',
+          'table.count': '{n} repos',
+          'table.title': 'Cached repos',
+          'table.empty': 'Nothing cached yet. Type owner/repo above to fetch the first one.',
+          'table.reload': 'Reload list',
+          'col.repo': 'Repo',
+          'col.pages': 'Pages',
+          'col.bytes': 'Size',
+          'col.fetched': 'Fetched at',
+          'col.age': 'Age',
+          'col.status': 'Status',
+          'col.actions': 'Actions',
+          'badge.fresh': 'Fresh',
+          'badge.expiring': 'Expiring',
+          'badge.expired': 'Expired',
+          'badge.corrupt': 'Corrupt index',
+          'age.days': '{d}d',
+          'act.refresh': 'Re-fetch',
+          'act.delete': 'Delete',
+          'act.cancel': 'Cancel',
+          'act.confirm': 'Confirm',
+          'modal.delete.title': 'Delete cache',
+          'modal.delete.text': 'Delete the whole cache for {repo}? Agents will lose offline access.',
+          'modal.cleanupExpired.title': 'Clean expired cache',
+          'modal.cleanupExpired.text': 'Delete every cached repo older than its TTL? Fresh entries stay.',
+          'modal.cleanupAll.title': 'Clear all cache',
+          'modal.cleanupAll.text': 'Delete ALL cached repos, including fresh ones. Not undoable.',
+          'cleanup.expired': 'Clean expired',
+          'cleanup.all': 'Clear all',
+          'cleanup.result': 'Removed {removed}, kept {kept}',
+          'config.title': 'Plugin settings',
+          'config.ttl': 'Cache TTL (days)',
+          'config.pageMax': 'Max chars per page',
+          'config.ask': 'Official ask timeout (ms)',
+          'config.save': 'Save settings',
+          'config.savedBanner': 'Saved. The plugin will restart to apply it.',
+          'config.hint': 'Ranges: {r}; non-integers or out-of-range values are rejected. dataDir is read-only - moving it orphans the cache.',
+          'config.unavailable': 'This profile cannot save settings from the panel; edit the deepwiki config section by hand.',
+          'err.NETWORK': 'Network error: the panel request never reached the plugin',
+          'err.BAD_REPO': 'Invalid repo name',
+          'err.IN_FLIGHT': 'This repo is already being fetched',
+          'err.NOT_INDEXED': 'DeepWiki has not indexed this repo yet; try later or another repo',
+          'err.NO_CACHE': 'No cache for this repo',
+          'err.TOO_LARGE': 'Repo docs too large to cache',
+          'err.BAD_MODE': 'Internal error: bad cleanup mode',
+          'err.UPSTREAM': 'DeepWiki upstream unavailable, retry later',
+          'err.BAD_CONFIG': 'Settings must be integers within range',
+          'err.NO_FIELDS': 'Nothing changed to save',
+          'err.bad-response': 'Plugin returned an unparsable response',
+          'err.internal': 'Plugin internal error: {msg}',
+          'err.BAD_QUESTION': 'Question too short - add a few more words',
+          'brief.title': 'Brief',
+          'brief.loading': 'Building the brief...',
+          'brief.exit': 'Switch repo',
+          'brief.empty': 'Nothing to excerpt from this cache',
+          'ask.btn': 'Ask',
+          'qa.placeholder': 'Ask {repo}... (type owner/repo to switch)',
+          'qa.noRepo': 'Fetch a repo first (or click one below), then use this box to ask',
+          'qa.asking': 'Answering...',
+          'qa.source.upstream': 'DeepWiki official answer',
+          'qa.source.local': 'Answer from local cache (official Q&A unavailable)',
+          'qa.evidence': 'Local evidence',
+          'qa.clear': 'Clear thread',
+          feedback: 'Feedback',
+          developedBy: 'Developed by',
+        }
+
+        // ==== 纯函数 helper（无 React 依赖）====
+        function activeLocale(locale) {
+          try {
+            const raw = locale && typeof locale.getLocale === 'function' ? locale.getLocale() : undefined
+            const v = typeof raw === 'string' ? raw : (raw && (raw.active || raw.current)) || ''
+            if (v) return String(v)
+          } catch { /* locale 服务没挂载就走浏览器 */ }
+          if (typeof navigator !== 'undefined' && navigator.language) return String(navigator.language)
+          return 'zh'
+        }
+
+        function interpolate(text, params) {
+          if (!params || !text) return text
+          return String(text).replace(/\{(\w+)\}/g, (m, k) => (k in params ? String(params[k]) : m))
+        }
+
+        function makeT(locale) {
+          const lang = activeLocale(locale).toLowerCase()
+          const enFirst = lang.indexOf('en') === 0
+          return (key, params) => {
+            const raw = enFirst
+              ? (EN[key] !== undefined ? EN[key] : (ZH[key] !== undefined ? ZH[key] : key))
+              : (ZH[key] !== undefined ? ZH[key] : (EN[key] !== undefined ? EN[key] : key))
+            return interpolate(raw, params)
+          }
+        }
+
+        function registerDictionary(locale) {
+          if (!locale || typeof locale.register !== 'function') return
+          try { locale.register(NS, { zh: ZH, en: EN }); return } catch { /* 老签名 */ }
+          try { locale.register(NS, 'zh', ZH) } catch { /* 忽略 */ }
+          try { locale.register(NS, 'en', EN) } catch { /* 忽略 */ }
+        }
+
+        function ensureStyles() {
+          const tag = 'data-plugin-css'
+          let el = document.querySelector('style[' + tag + '="' + NS + '"]')
+          if (!el) {
+            el = document.createElement('style')
+            el.setAttribute(tag, NS)
+            document.head.appendChild(el)
+          }
+          if (el.textContent !== CSS) el.textContent = CSS
+          return () => { if (el && el.parentNode) el.parentNode.removeChild(el) }
+        }
+
+        const REPO_RE = /^[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+$/
+
+        // 搜索框一框两用：先按「去掉全部空白后是否为 owner/repo」判定，
+        // "satori / ky"、" satori/ky " 都能识别；识别不了就当作提问内容。
+        function parseRepo(raw) {
+          const squashed = String(raw ?? '').replace(/\s+/g, '')
+          if (!REPO_RE.test(squashed)) return null
+          if (squashed.split('/').some((seg) => seg.startsWith('.'))) return null
+          return squashed
+        }
+
+        function apiErrorText(err, t) {
+          const code = err && err.code
+          if (code && (EN['err.' + code] || ZH['err.' + code])) return t('err.' + code)
+          if (code === 'CONFIG_UNAVAILABLE') return t('config.unavailable')
+          const msg = (err && (err.message || err.code)) || 'unknown'
+          return t('err.internal', { msg })
+        }
+
+        function fmtBytes(n) {
+          if (!Number.isFinite(n) || n <= 0) return '0 B'
+          const units = ['B', 'KB', 'MB', 'GB']
+          let v = n
+          let i = 0
+          while (v >= 1024 && i < 3) { v /= 1024; i += 1 }
+          return (i === 0 ? String(Math.round(v)) : v.toFixed(1)) + ' ' + units[i]
+        }
+
+        function fmtDate(iso) {
+          if (!iso) return '-'
+          try { return new Date(iso).toLocaleString() } catch { return String(iso) }
+        }
+
+        function badgeKind(row, ttlDays) {
+          if (row.corrupt) return 'corrupt'
+          if (!row.fresh) return 'expired'
+          const age = Number(row.ageDays) || 0
+          if (age >= (Number(ttlDays) || 7) * 0.75) return 'expiring'
+          return 'fresh'
+        }
+
+        async function api(path, options) {
+          const opts = options || {}
+          const init = { method: opts.method || (opts.body ? 'POST' : 'GET'), headers: { accept: 'application/json' } }
+          let timer
+          if (opts.timeoutMs) {
+            const ac = new AbortController()
+            init.signal = ac.signal
+            timer = setTimeout(() => ac.abort(), opts.timeoutMs)
+          }
+          if (opts.body !== undefined) {
+            init.headers['content-type'] = 'application/json'
+            init.body = JSON.stringify(opts.body)
+          }
+          try {
+            const resp = await fetch(API_BASE + path, init)
+            let payload
+            try { payload = await resp.json() } catch { throw { code: 'bad-response', message: 'HTTP ' + resp.status } }
+            if (payload && payload.ok === true) return payload.result
+            const err = payload && payload.error
+            throw { code: (err && err.code) || 'bad-response', message: (err && err.message) || 'HTTP ' + resp.status }
+          } catch (err) {
+            if (err && err.code) throw err
+            if (err && err.name === 'AbortError') throw { code: 'UPSTREAM', message: 'timeout' }
+            throw { code: 'NETWORK', message: String((err && err.message) || err) }
+          } finally {
+            if (timer) clearTimeout(timer)
+          }
+        }
+
+        function DeepWikiIcon() {
+          return h('svg', { width: 16, height: 16, viewBox: '0 0 16 16', fill: 'none', stroke: 'currentColor', strokeWidth: 1.4, 'aria-hidden': true },
+            h('path', { d: 'M2.5 2.6h4.2c.7 0 1.3.6 1.3 1.3v8.6c0-.7-.6-1.3-1.3-1.3H2.5z' }),
+            h('path', { d: 'M13.5 2.6H9.3c-.7 0-1.3.6-1.3 1.3v8.6c0-.7.6-1.3 1.3-1.3h4.2z' }))
+        }
+
+        function FeedbackIcon() {
+          return h('svg', { width: 13, height: 13, viewBox: '0 0 16 16', fill: 'none', stroke: 'currentColor', strokeWidth: 1.3, 'aria-hidden': true },
+            h('path', { d: 'M2.5 3.5h11v7.5H8l-3.2 2.6V11H2.5z' }),
+            h('path', { d: 'M8 6v2.2' }),
+            h('circle', { cx: 8, cy: 9.8, r: 0.4, fill: 'currentColor', stroke: 'none' }))
+        }
+
+        function RefreshIcon() {
+          return h('svg', { width: 14, height: 14, viewBox: '0 0 16 16', fill: 'none', stroke: 'currentColor', strokeWidth: 1.4, 'aria-hidden': true },
+            h('path', { d: 'M13.3 8a5.3 5.3 0 1 1-1.6-3.8' }),
+            h('path', { d: 'M13.4 2.4v2.6h-2.6' }))
+        }
+
+        function DownloadIcon() {
+          return h('svg', { width: 14, height: 14, viewBox: '0 0 16 16', fill: 'none', stroke: 'currentColor', strokeWidth: 1.4, 'aria-hidden': true },
+            h('path', { d: 'M8 2.8v6.2' }),
+            h('path', { d: 'M5.3 6.6 8 9.3l2.7-2.7' }),
+            h('path', { d: 'M3 12.8h10' }))
+        }
+
+        function ClockIcon() {
+          return h('svg', { width: 13, height: 13, viewBox: '0 0 16 16', fill: 'none', stroke: 'currentColor', strokeWidth: 1.4, 'aria-hidden': true },
+            h('circle', { cx: 8, cy: 8, r: 5.4 }),
+            h('path', { d: 'M8 5.2V8l2.2 1.7' }))
+        }
+
+        function TrashIcon() {
+          return h('svg', { width: 13, height: 13, viewBox: '0 0 16 16', fill: 'none', stroke: 'currentColor', strokeWidth: 1.4, 'aria-hidden': true },
+            h('path', { d: 'M2.8 4.6h10.4' }),
+            h('path', { d: 'M6 4.6V3.1h4v1.5' }),
+            h('path', { d: 'M4.3 4.6l.6 8.2h6.2l.6-8.2' }))
+        }
+
+        function WarnIcon() {
+          return h('svg', { width: 16, height: 16, viewBox: '0 0 16 16', fill: 'none', stroke: 'currentColor', strokeWidth: 1.4, 'aria-hidden': true },
+            h('path', { d: 'M8 2.7 14.5 13.3h-13z' }),
+            h('path', { d: 'M8 6.4v3.1' }),
+            h('circle', { cx: 8, cy: 11.4, r: 0.5, fill: 'currentColor', stroke: 'none' }))
+        }
+
+        function GearIcon() {
+          return h('svg', { width: 14, height: 14, viewBox: '0 0 16 16', fill: 'none', stroke: 'currentColor', strokeWidth: 1.4, 'aria-hidden': true },
+            h('circle', { cx: 8, cy: 8, r: 2.1 }),
+            h('path', { d: 'M8 1.7v1.9M8 12.4v1.9M1.7 8h1.9M12.4 8h1.9M3.6 3.6l1.4 1.4M11 11l1.4 1.4M12.4 3.6 11 5M5 11l-1.4 1.4' }))
+        }
+
+        function XIcon() {
+          return h('svg', { width: 12, height: 12, viewBox: '0 0 16 16', fill: 'none', stroke: 'currentColor', strokeWidth: 1.6, 'aria-hidden': true },
+            h('path', { d: 'M4.5 4.5l7 7' }),
+            h('path', { d: 'M11.5 4.5l-7 7' }))
+        }
+
+        function BackIcon() {
+  return h('svg', { viewBox: '0 0 16 16', fill: 'none', stroke: 'currentColor', 'stroke-width': 1.6, 'stroke-linecap': 'round', 'stroke-linejoin': 'round', 'aria-hidden': true },
+    h('path', { d: 'M10 3 5 8l5 5' }))
+}
+
+function PanelFooter({ t }) {
+          return h('footer', { className: 'dw-foot' },
+            h('a', { href: ISSUES_URL, target: '_blank', rel: 'noreferrer' }, h(FeedbackIcon), t('feedback')),
+            h('span', { className: 'dw-foot-credit' },
+              h('span', { className: 'dw-italic' }, t('developedBy')),
+              h('img', { className: 'dw-foot-avatar', src: 'https://github.com/' + AUTHOR_NAME + '.png?size=32', alt: AUTHOR_NAME }),
+              h('a', { href: REPO_URL, target: '_blank', rel: 'noreferrer' }, AUTHOR_NAME)))
+        }
+
+        // 7段式速览卡：后端 lib/brief.js 从缓存页摘录组装，这里只渲染。
+        function BriefCard({ t, brief, onExit }) {
+          return h('div', { className: 'dw-brief' },
+            h('div', { className: 'dw-brief-head' },
+              h('span', null, t('brief.title')),
+              h('span', { className: 'dw-brief-repo', title: brief.repo }, brief.repo),
+              onExit ? h('button', { className: 'dw-link dw-brief-exit', onClick: onExit }, t('brief.exit')) : null),
+            h('div', { className: 'dw-brief-concl' }, brief.conclusion),
+            (brief.sections || []).map((s) => h('details', { className: 'dw-brief-sec', key: 's' + s.n, defaultOpen: s.n <= 3 || undefined },
+              h('summary', null,
+                h('span', { className: 'dw-brief-num' }, s.n + '/7'),
+                h('span', null, s.title),
+                s.pages && s.pages.length ? h('span', { className: 'dw-brief-pages' }, t('row.pages', { n: s.pages.length })) : null),
+              h('div', { className: 'dw-brief-body' }, s.body || t('brief.empty')))))
+        }
+
+
+        function Panel({ t }) {
+          const [repos, setRepos] = useState(null)
+          const [meta, setMeta] = useState({})
+          const [config, setConfig] = useState(null)
+          const [inputs, setInputs] = useState({ repo: '', ttlDays: '', pageMaxChars: '', askTimeoutMs: '' })
+          const [busy, setBusy] = useState({})
+          const [msg, setMsg] = useState(null)
+          const [modal, setModal] = useState(null)
+          const [settingsOpen, setSettingsOpen] = useState(false)
+          const [view, setView] = useState('home')
+          const [focus, setFocus] = useState(null)
+          const [brief, setBrief] = useState(null)
+          const [qa, setQa] = useState([])
+          const [adopted, setAdopted] = useState(false)
+          const ttl = (config && config.current && config.current.ttlDays) || 7
+
+          const loadAll = useCallback(async () => {
+            try {
+              const [r, c] = await Promise.all([api('/repos'), api('/config')])
+              setRepos(r.repos)
+              setMeta(r)
+              setConfig(c)
+              setInputs((prev) => ({
+                repo: prev.repo,
+                ttlDays: String(c.current.ttlDays),
+                pageMaxChars: String(c.current.pageMaxChars),
+                askTimeoutMs: String(c.current.askTimeoutMs),
+              }))
+            } catch (err) {
+              setMsg({ kind: 'error', text: apiErrorText(err, t) })
+            }
+          }, [t])
+
+          useEffect(() => { loadAll() }, [loadAll])
+
+          // 首屏落地：已有缓存时自动 adopt 最新仓库 → 速览 + 问答入口直接出现在主界面；
+          // 「换仓库」(leaveFocus) 后 adopted=true，不再抢回焦点。
+          useEffect(() => {
+            if (adopted || focus || !repos || repos.length === 0) return
+            const top = repos.find((r) => !r.corrupt)
+            if (!top) return
+            setAdopted(true)
+            focusRepo(top.repo)
+            // eslint-disable-next-line
+          }, [repos, focus, adopted])
+
+          // 宿主会覆盖 border-radius 且 ref 不执行；实测带 deps 的 effect 能跑（此前无 deps 版本被 shim 跳过）：
+          // 每次状态变化后写回行内 !important 圆角（diag 实测 computed 生效；clip-path 已撤以恢复投影与聚焦光晕）。
+          useEffect(() => {
+            if (typeof document === 'undefined' || !document.querySelectorAll) return
+            const set = (sel, v, cp) => { document.querySelectorAll(sel).forEach((el) => { el.style.setProperty('border-radius', v, 'important'); el.style.setProperty('clip-path', cp, 'important') }) }
+            set('.dw-fetch', '999px', 'inset(0 round 999px)')
+            set('.dw-fetch-btn', '50%', 'circle(50% at 50% 50%)')
+          }, [repos, busy, view, settingsOpen, inputs.repo, msg, focus, brief, qa])
+
+          const setB = (key, val) => setBusy((prev) => {
+            const next = { ...prev }
+            if (val) next[key] = val; else delete next[key]
+            return next
+          })
+
+          const runFetch = async (repoRaw, isRefresh) => {
+            const repo = parseRepo(repoRaw)
+            if (!repo) {
+              setMsg({ kind: 'error', text: t('fetch.invalid') })
+              return
+            }
+            setB(repo, true)
+            try {
+              const result = await api('/fetch', { body: { repo, refresh: !!isRefresh }, timeoutMs: 300000 })
+              setMsg({ kind: 'success', text: t('fetch.ok', { repo, pages: result.pageCount }) })
+              setInputs((p) => ({ ...p, repo: '' }))
+              await loadAll()
+              focusRepo(repo)
+            } catch (err) {
+              setMsg({ kind: 'error', text: apiErrorText(err, t) })
+            } finally {
+              setB(repo, false)
+            }
+          }
+
+          // ==== 一框两用：抓取 / 速览 / 追问 ====
+          const runBrief = async (repo) => {
+            setBrief(null)
+            setB('brief', true)
+            try {
+              setBrief(await api('/brief', { body: { repo }, timeoutMs: 15000 }))
+            } catch (err) {
+              if (!err || err.code !== 'NO_CACHE') setMsg({ kind: 'error', text: apiErrorText(err, t) })
+            } finally {
+              setB('brief', false)
+            }
+          }
+
+          const focusRepo = (repo) => { setFocus(repo); setQa([]); runBrief(repo) }
+          const leaveFocus = () => { setFocus(null); setBrief(null); setQa([]) }
+
+          const runAsk = async (question) => {
+            const repo = focus
+            if (!repo) return
+            setInputs((p) => ({ ...p, repo: '' }))
+            setQa((prev) => prev.concat({ q: question, repo, pending: true }))
+            setB('ask', true)
+            try {
+              const r = await api('/ask', { body: { repo, question }, timeoutMs: (Number(meta.askTimeoutMs) || 90000) + 25000 })
+              setQa((prev) => prev.slice(0, prev.length - 1).concat(r))
+            } catch (err) {
+              setQa((prev) => prev.slice(0, prev.length - 1).concat({ q: question, repo, error: apiErrorText(err, t) }))
+            } finally {
+              setB('ask', false)
+            }
+          }
+
+          // owner/repo（空格随意）→ 抓取；其余输入 → 向 focus 仓库提问
+          const submit = () => {
+            if (busy.fetch || busy.ask) return
+            const repo = parseRepo(inputs.repo)
+            if (repo) { runFetch(repo, false); return }
+            const q = String(inputs.repo || '').trim()
+            if (!q) return
+            if (!focus) { setMsg({ kind: 'error', text: t('qa.noRepo') }); return }
+            runAsk(q)
+          }
+
+          const qaItem = (item, i) => h('div', { key: 'qa' + i, className: 'dw-qa-item' },
+            h('div', { className: 'dw-qa-q' }, item.q),
+            item.pending ? h('div', { className: 'dw-qa-a' }, h('i', { className: 'dw-spin' }), ' ' + t('qa.asking')) : null,
+            item.error ? h('div', { className: 'dw-qa-note' }, item.error) : null,
+            !item.pending && !item.error ? h('div', { className: 'dw-qa-src' }, t('qa.source.' + (item.source || 'local'))) : null,
+            !item.pending && !item.error && item.answer ? h('div', { className: 'dw-qa-a' }, item.answer) : null,
+            !item.pending && !item.error && item.evidence && item.evidence.length
+              ? h('div', { className: 'dw-qa-ev' },
+                  h('div', { className: 'dw-qa-ev-t' }, t('qa.evidence')),
+                  item.evidence.map((e, j) => h('div', { className: 'dw-qa-ev-item', key: 'e' + j },
+                    h('span', { className: 'dw-qa-ev-n' }, 'p' + e.n + ' ' + e.title), '\n' + e.snippet)))
+              : null,
+            item.note ? h('div', { className: 'dw-qa-note' }, item.note) : null)
+
+          const runDelete = async (repo) => {
+            setB(repo, true)
+            try {
+              await api('/delete', { body: { repo } })
+              setMsg({ kind: 'info', text: t('act.delete') + ': ' + repo })
+              await loadAll()
+            } catch (err) {
+              setMsg({ kind: 'error', text: apiErrorText(err, t) })
+            } finally {
+              setB(repo, false)
+              setModal(null)
+            }
+          }
+
+          const runCleanup = async (mode) => {
+            setB('cleanup', true)
+            try {
+              const r = await api('/cleanup', { body: { mode } })
+              setMsg({ kind: 'info', text: t('cleanup.result', { removed: (r.removed && r.removed.length) || 0, kept: r.kept }) })
+              await loadAll()
+            } catch (err) {
+              setMsg({ kind: 'error', text: apiErrorText(err, t) })
+            } finally {
+              setB('cleanup', false)
+              setModal(null)
+            }
+          }
+
+          const saveConfig = async () => {
+            if (!config) return
+            const cur = config.current
+            const patch = {}
+            for (const key of ['ttlDays', 'pageMaxChars', 'askTimeoutMs']) {
+              const raw = inputs[key]
+              if (raw === '' || raw === undefined || raw === null) continue
+              const v = Number(raw)
+              if (!Number.isInteger(v) || v === cur[key]) {
+                if (!Number.isInteger(v)) { setMsg({ kind: 'error', text: t('err.BAD_CONFIG') }); return }
+                continue
+              }
+              patch[key] = v
+            }
+            if (Object.keys(patch).length === 0) { setMsg({ kind: 'info', text: t('err.NO_FIELDS') }); return }
+            setB('config', true)
+            try {
+              await api('/config', { body: patch })
+              setMsg({ kind: 'success', text: t('config.savedBanner') })
+            } catch (err) {
+              setMsg({ kind: 'error', text: apiErrorText(err, t) })
+            } finally {
+              setB('config', false)
+            }
+          }
+
+          const rangesText = config && config.ranges
+            ? Object.keys(config.ranges).map((k) => k + ': ' + config.ranges[k][0] + '-' + config.ranges[k][1]).join('; ')
+            : ''
+
+          const rowItem = (row) => {
+            const kind = badgeKind(row, ttl)
+            const busyRow = !!busy[row.repo]
+            const metaBits = row.corrupt ? '\u2014' : [t('row.pages', { n: row.pageCount }), fmtBytes(row.bytes), t('age.days', { d: row.ageDays })].join('  \u00b7  ')
+            return h('div', { key: row.repo, className: 'dw-row' + (row.repo === focus ? ' dw-row-focus' : ''), title: row.repo, onClick: () => { setView('home'); focusRepo(row.repo) } },
+              h('span', { className: 'dw-dot dw-dot-' + kind, 'aria-hidden': true }),
+              h('span', { className: 'dw-row-name', title: row.repo }, row.repo),
+              h('span', { className: 'dw-row-state' }, t('badge.' + kind)),
+              h('span', { className: 'dw-row-meta', title: row.fetchedAt ? fmtDate(row.fetchedAt) : '' }, metaBits),
+              h('span', { className: 'dw-row-act', onClick: (e) => e.stopPropagation() },
+                kind !== 'corrupt' && h('button', { className: 'dw-act-btn', disabled: busyRow, title: t('act.refresh'), 'aria-label': t('act.refresh'), onClick: () => runFetch(row.repo, true) }, busyRow ? h('i', { className: 'dw-spin' }) : h(RefreshIcon)),
+                h('button', { className: 'dw-act-btn dw-act-del', disabled: busyRow, title: t('act.delete'), 'aria-label': t('act.delete'), onClick: () => setModal({ kind: 'delete', repo: row.repo }) }, h(XIcon))))
+          }
+
+          const skelRow = (i) => h('div', { key: 'sk' + i, className: 'dw-row' },
+            h('span', { className: 'dw-dot' }),
+            h('span', { className: 'dw-skel dw-skel-' + 'abc'[i] }))
+
+          const recent = repos ? repos.slice().sort((a, b) => (b.fetchedAt || 0) - (a.fetchedAt || 0)).slice(0, 3) : null
+
+          const modalText = modal && (
+            modal.kind === 'delete' ? t('modal.delete.text', { repo: modal.repo })
+              : modal.kind === 'cleanupExpired' ? t('modal.cleanupExpired.text')
+                : t('modal.cleanupAll.text'))
+          const modalTitle = modal && (
+            modal.kind === 'delete' ? t('modal.delete.title')
+              : modal.kind === 'cleanupExpired' ? t('modal.cleanupExpired.title')
+                : t('modal.cleanupAll.title'))
+
+          const rowModalProps = modal ? {
+            title: modalTitle,
+            text: modalText,
+            busy: !!(modal.repo ? busy[modal.repo] : busy.cleanup),
+            onCancel: () => setModal(null),
+            onConfirm: () => {
+              if (modal.kind === 'delete') { runDelete(modal.repo) }
+              else { runCleanup(modal.kind === 'cleanupExpired' ? 'expired' : 'all') }
+            },
+            t,
+          } : null
+
+        return h('div', { className: 'dw-panel' },
+          h('div', { className: 'dw-shell' },
+            h('header', { className: 'dw-top' },
+              h('span', { className: 'dw-mark' }, h(DeepWikiIcon)),
+              h('h1', { className: 'dw-h1' }, t('title')),
+              h('div', { className: 'dw-top-act' },
+                repos ? h('span', { className: 'dw-sum' }, t('table.count', { n: repos.length }) + (Number.isFinite(meta.totalBytes) ? ' \u00b7 ' + fmtBytes(meta.totalBytes) : '')) : null,
+                view === 'all'
+                  ? h('button', { className: 'dw-ico', title: t('back'), 'aria-label': t('back'), onClick: () => setView('home') }, h(BackIcon))
+                  : h('button', { className: 'dw-ico', title: t('history'), 'aria-label': t('history'), onClick: () => setView('all') }, h(ClockIcon)),
+                h('button', { className: 'dw-ico', title: t('table.reload'), 'aria-label': t('table.reload'), onClick: loadAll }, h(RefreshIcon)),
+                h('button', { className: 'dw-ico', title: t('settings'), 'aria-label': t('settings'), onClick: () => setSettingsOpen(true) }, h(GearIcon)))),
+            h('div', { className: 'dw-sub' }, t('subtitle')),
+            msg ? h('div', { className: 'dw-msg dw-msg-' + msg.kind }, msg.text) : null,
+            view === 'all'
+              ? (repos !== null && repos.length === 0
+                  ? h('div', { className: 'dw-empty' }, h(DeepWikiIcon), h('div', null, t('table.empty')))
+                  : h('div', { className: 'dw-list' }, repos === null ? [0, 1, 2, 3, 4].map(skelRow) : repos.map(rowItem)))
+              : h('div', { className: 'dw-home-col', key: 'home' }, (function () {
+                const typingRepo = parseRepo(inputs.repo) !== null
+                const askMode = !!focus && !typingRepo
+                const btnBusy = !!busy.fetch || !!busy.ask
+                const btnLabel = askMode ? t('ask.btn') : t('fetch.btn')
+                return [
+                  h('div', { className: 'dw-fetch-wrap', key: 'fetch', id: 'dsh-dw-fetch-wrap' }, h('div', { className: 'dw-fetch', id: 'dsh-dw-fetch', ref: (el) => { if (el) el.style.setProperty('border-radius', '999px', 'important') } },
+                    h('input', {
+                      className: 'dw-input',
+                      placeholder: askMode ? t('qa.placeholder', { repo: focus }) : t('fetch.placeholder'),
+                      value: inputs.repo,
+                      onChange: (e) => setInputs((p) => ({ ...p, repo: e.target.value })),
+                      onKeyDown: (e) => { if (e.key === 'Enter') submit() },
+                    }),
+                    h('span', { role: 'button', tabIndex: btnBusy ? -1 : 0, className: 'dw-fetch-btn', id: 'dsh-dw-fetch-btn', 'aria-disabled': btnBusy ? 'true' : 'false', title: btnLabel, 'aria-label': btnLabel, ref: (el) => { if (el) el.style.setProperty('border-radius', '50%', 'important') }, onClick: submit, onKeyDown: (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); submit() } } },
+                      btnBusy
+                        ? h('i', { className: 'dw-spin dw-spin-inv' })
+                        : h('svg', { viewBox: '0 0 16 16', width: 17, height: 17, fill: 'none', stroke: 'currentColor', strokeWidth: 1.8, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true },
+                            h('path', { d: 'M8 12.5v-9' }), h('path', { d: 'M4.2 7.8 8 4l3.8 3.8' }))))),
+                  focus && busy.brief
+                    ? h('div', { className: 'dw-brief-loading', key: 'bl' }, h('i', { className: 'dw-spin' }), h('span', null, t('brief.loading')))
+                    : null,
+                  focus && brief && brief.repo === focus ? h(BriefCard, { key: 'brief', t, brief, onExit: leaveFocus }) : null,
+                  focus && qa.length
+                    ? h('div', { className: 'dw-qa', key: 'qa' },
+                        [h('button', { className: 'dw-link dw-qa-clear', key: 'clear', onClick: () => setQa([]) }, t('qa.clear'))].concat(qa.map(qaItem)))
+                    : null,
+                  repos !== null && repos.length === 0
+                    ? h('div', { className: 'dw-empty', key: 'empty' }, h(DeepWikiIcon), h('div', null, t('table.empty')))
+                    : repos === null
+                      ? h('div', { className: 'dw-list', key: 'list' }, [0, 1, 2].map(skelRow))
+                      : [
+                        h('div', { className: 'dw-sec-label', key: 'label' }, t('recent'),
+                          repos.length > 3 ? h('button', { className: 'dw-link', onClick: () => setView('all') }, t('history.more', { n: repos.length })) : null),
+                        h('div', { className: 'dw-list', key: 'recent' }, recent.map(rowItem)),
+                      ],
+                ]
+              })())),
+          settingsOpen && config ? h(SettingsModal, {
+            t,
+            config,
+            inputs,
+            setInputs,
+            saveConfig,
+            busy,
+            meta,
+            onClose: () => setSettingsOpen(false),
+            onCleanup: (kind) => setModal({ kind }),
+          }) : null,
+          rowModalProps ? h(Modal, rowModalProps) : null,
+        )
+        }
+
+        function Modal({ title, text, busy, onCancel, onConfirm, t }) {
+          return h('div', { className: 'dw-modal-mask', onMouseDown: onCancel },
+            h('div', { className: 'dw-modal', onMouseDown: (e) => e.stopPropagation() },
+              h('h3', null, h(WarnIcon), title),
+              h('p', null, text),
+              h('div', { className: 'dw-modal-row' },
+                h('button', { className: 'dw-btn', onClick: onCancel, disabled: busy }, t('act.cancel')),
+                h('button', { className: 'dw-btn dw-btn-danger-solid', onClick: onConfirm, disabled: busy },
+                  busy ? h('span', null, h('i', { className: 'dw-spin' }), '...') : t('act.confirm')))))
+        }
+
+        function SettingsModal({ t, config, inputs, setInputs, saveConfig, busy, meta, onClose, onCleanup }) {
+          const ranges = config.ranges || {}
+          const field = (key, label) => h('div', { className: 'dw-sfield', key: key },
+            h('div', null,
+              h('div', { className: 'dw-slabel' }, label),
+              h('div', { className: 'dw-snote' }, ranges[key] ? ranges[key][0] + ' - ' + ranges[key][1] : '')),
+            h('input', { className: 'dw-sinput', type: 'number', value: inputs[key], onChange: (e) => setInputs((p) => ({ ...p, [key]: e.target.value })) }))
+          return h('div', { className: 'dw-modal-mask', onMouseDown: onClose },
+            h('div', { className: 'dw-modal dw-modal-wide', onMouseDown: (e) => e.stopPropagation() },
+              h('div', { className: 'dw-dhead' },
+                h('h2', null, t('settings')),
+                h('button', { className: 'dw-ico', onClick: onClose, title: t('settings.close'), 'aria-label': t('settings.close') }, h(XIcon))),
+              h('div', { className: 'dw-dbody' },
+                field('ttlDays', t('config.ttl')),
+                field('pageMaxChars', t('config.pageMax')),
+                field('askTimeoutMs', t('config.ask')),
+                h('div', { className: 'dw-dfoot' },
+                  h('button', { className: 'dw-primary', disabled: !!busy.config || !config, onClick: saveConfig },
+                    busy.config ? h('span', null, h('i', { className: 'dw-spin dw-spin-inv' }), t('config.save')) : t('config.save'))),
+                h('div', { className: 'dw-hint' }, t('config.hint', { r: Object.keys(ranges).map((k) => k + ': ' + ranges[k][0] + '-' + ranges[k][1]).join('; ') })),
+                h('div', { className: 'dw-sep' }),
+                h('div', { className: 'dw-meta-row' },
+                  h('span', { className: 'dw-meta-k' }, t('settings.dataDir')),
+                  h('span', { className: 'dw-meta-v', title: meta.dataDir || '' }, meta.dataDir || '-')),
+                h('div', { className: 'dw-meta-row' },
+                  h('span', { className: 'dw-meta-k' }, t('settings.version')),
+                  h('span', { className: 'dw-meta-v' }, meta.version ? 'v' + meta.version : '-')),
+                h('div', { className: 'dw-sep' }),
+                h('div', { className: 'dw-sec-title' }, t('settings.maintenance')),
+                h('div', { className: 'dw-maint' },
+                  h('button', { className: 'dw-text', disabled: !!busy.cleanup, onClick: () => onCleanup('cleanupExpired') }, t('cleanup.expired')),
+                  h('button', { className: 'dw-text dw-text-del', disabled: !!busy.cleanup, onClick: () => onCleanup('cleanupAll') }, t('cleanup.all'))),
+                  h(PanelFooter, { t }))))
+        }
+
+        const BoundaryBase = (React && React.Component) || class {
+          constructor(props) { this.props = props; this.state = {} }
+          setState(patch) { this.state = { ...this.state, ...patch } }
+        }
+
+        class PanelBoundary extends BoundaryBase {
+          static getDerivedStateFromError(error) { return { error } }
+          render() {
+            if (this.state && this.state.error) {
+              const t = this.props && this.props.t
+              const text = t ? t('err.internal', { msg: String((this.state.error && this.state.error.message) || this.state.error) }) : String(this.state.error)
+              return h('div', { className: 'dw-panel' }, h('div', { className: 'dw-msg dw-msg-error' }, text))
+            }
+            return this.props.children
+          }
+        }
+
+        function PanelWithBoundary(props) {
+          return h(PanelBoundary, props, h(Panel, props))
+        }
+
+        return {
+          inject: ['slots', 'locale'],
+          dictionaries: { zh: ZH, en: EN },
+          __components: { SettingsModal: SettingsModal, PanelFooter: PanelFooter, BriefCard: BriefCard },
+          __internals: { parseRepo: parseRepo },
+          apply(ctx) {
+            // Re-activation (plugin toggle) can hand us a ctx whose services
+            // are not mounted yet: ctx.effect may be absent and reading
+            // ctx.locale may throw. Never let that abort apply() — otherwise
+            // the slot registrations below are skipped and the panel stays
+            // gone until a full page reload. (one-pack guards the same reads.)
+            if (ctx && typeof ctx.effect === 'function') {
+              ctx.effect(() => ensureStyles(), 'deepwiki: styles')
+            }
+            let locale = null
+            try {
+              locale = ctx && ctx.locale != null ? ctx.locale : null
+            } catch {
+              locale = null
+            }
+            if (locale) registerDictionary(locale)
+            const t = makeT(locale)
+            ctx.slots.inject('sidebar.panellist', () => ctx.slots.register({
+              name: 'sidebar.panellist', id: 'deepwiki', order: 30, label: () => t('nav'), locale: NS, inject: () => ({ t }),
+            }, DeepWikiIcon))
+            ctx.slots.inject('main', () => ctx.slots.register({
+              name: 'main', key: 'deepwiki', locale: NS, inject: () => ({ t }),
+            }, PanelWithBoundary))
+          },
+        }
+      },
+    })
+  } catch (error) {
+    if (!/duplicate factory registration/i.test(String((error && error.message) || error))) throw error
+  }
+})()

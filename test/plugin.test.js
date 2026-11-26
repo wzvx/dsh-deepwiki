@@ -32,9 +32,9 @@ function fakeCtx() {
   };
 }
 
-test('inject declares only tools', async () => {
+test('inject declares tools + webServer (phase 2 panel)', async () => {
   const m = await import('../index.js');
-  assert.deepEqual(m.inject, ['tools']);
+  assert.deepEqual(m.inject, ['tools', 'webServer']);
 });
 
 // Real Cordis ctx is a Proxy: reading ANY property outside inject throws
@@ -75,6 +75,42 @@ test('ready line and skill sync result log through ctx.logger.info', async () =>
     logs.some((l) => /^dsh-deepwiki: skill deepwiki-brief \S+/.test(l)),
     `no skill-sync result line in ${JSON.stringify(logs)}`,
   );
+});
+
+// Screenshot-verified live failure (2026-11-24): toggling the plugin off/on
+// re-ran apply(), but the previous activation's ctx.tools.register() disposals
+// were never wired into any cleanup, so the global tool registry still held
+// deepwiki_fetch and re-registration threw "tool ... is already registered" —
+// the entry parked as 'did not activate', panel and route dead. one-pack keeps
+// the dispose returned by register inside ctx.effect; pin the same lifecycle.
+test('toggle off/on re-registers tools without duplicate-registration error', async () => {
+  const m = await import('../index.js');
+  const registry = new Map();
+  const cleanups = [];
+  const ctx = {
+    tools: {
+      register: (t) => {
+        if (registry.has(t.name)) throw new Error('tool "' + t.name + '" is already registered');
+        registry.set(t.name, t);
+        return () => registry.delete(t.name);
+      },
+    },
+    effect: (fn) => {
+      const c = fn();
+      if (typeof c === 'function') cleanups.push(c);
+      return c;
+    },
+    logger: { info: () => {} },
+  };
+  const cfg = { dataDir: makeTmp('toggle-data'), skillsDir: makeTmp('toggle-skills') };
+  m.apply(ctx, cfg);
+  assert.equal(registry.size, 4, 'first activation registers all four tools');
+  // Fiber dispose (toggle OFF): every collected effect cleanup must run.
+  for (const c of cleanups) c();
+  cleanups.length = 0;
+  // Toggle ON: re-activation against the still-live global registry.
+  m.apply(ctx, cfg);
+  assert.equal(registry.size, 4, 're-activation must not collide with leaked registrations');
 });
 
 test('apply registers the four deepwiki tools in order with sane defs', async () => {

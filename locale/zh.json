@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "DeepWiki",
+    "description": "通过 MCP 获取 GitHub 仓库文档并缓存到本地，附带网页面板管理已缓存仓库（抓取、刷新、删除、过期清理与配置）。"
+  }
+}

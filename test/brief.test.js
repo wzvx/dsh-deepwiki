@@ -1,0 +1,152 @@
+// test/brief.test.js — lib/brief.js: deterministic 7-section 速览 assembled from
+// cached wiki pages. Hand-built cache dirs; disk-only, never touches the network.
+
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import fs from 'node:fs/promises'
+import os from 'node:os'
+import path from 'node:path'
+
+import { buildBrief, proseParagraphs, SECTION_TITLES } from '../lib/brief.js'
+
+async function tempRoot(t) {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'dsh-brief-'))
+  t.after(() => fs.rm(root, { recursive: true, force: true }))
+  return root
+}
+
+// pages: [{ n, title, text }] — mirrors lib/cache.js layout exactly.
+async function writeCache(t, repo, pages) {
+  const root = await tempRoot(t)
+  const dirName = repo.replace('/', '__')
+  await fs.mkdir(path.join(root, dirName, 'pages'), { recursive: true })
+  const index = { repo, fetchedAt: '2026-01-18T00:00:00.000Z', pageCount: pages.length, totalChars: 0, splitFailed: false, pages: [] }
+  for (const p of pages) {
+    const slug = p.title.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '') || 'page'
+    const file = 'pages/' + String(p.n).padStart(2, '0') + '-' + slug + '.md'
+    await fs.writeFile(path.join(root, dirName, file), p.text, 'utf8')
+    index.pages.push({ n: p.n, title: p.title, file, chars: p.text.length })
+    index.totalChars += p.text.length
+  }
+  await fs.writeFile(path.join(root, dirName, 'index.json'), JSON.stringify(index), 'utf8')
+  return { root, index }
+}
+
+const OVERVIEW = ['# Page: Overview', '', '# Overview', '',
+  'Ky is a minimal HTTP client built on the modern fetch API. It was created because the official fetch API does not support request cancellation, an optimized retry mechanism, or request timeouts.', '',
+  'The Ky request instance is an extended version of the official Request with added sugar. Using Ky, you can rewrite your axios or fetch based requests with a modern, fluent interface.', '',
+  'Ky works in browsers, Node.js, Deno and every runtime that implements fetch.', '',
+  'Relevant files:', '- source/index.ts', ''].join('\n')
+const QUICKSTART = ['# Page: Quick Start', '', '# Quick Start', '',
+  'Install Ky with your package manager and import the default instance. The API surface is a small wrapper around fetch with sane defaults for retries, timeouts and hooks.', '',
+  '```js', "import ky from 'ky'", '', "const data = await ky.post('https://example.com', { json: { hello: true } }).json()", 'console.log(data)', '```', ''].join('\n')
+const PHILOSOPHY = ['# Page: Comparison and Design Philosophy', '', '# Comparison and Design Philosophy', '',
+  'The design philosophy favors a small core over an all-in-one client: everything builds on the standard fetch primitives instead of a custom transport layer.', '',
+  'Compared with axios the API surface is intentionally tiny, and compared with undici the focus is browser-first ergonomics rather than raw performance.', ''].join('\n')
+const ARCH = ['# Page: Architecture', '', '# Architecture', '',
+  'Internally every request flows through a lifecycle pipeline: options merging, hook execution, the fetch call itself, then response handling with retries scheduled by the delay function.', '',
+  'The core module never talks to the network directly; it composes small utilities for merging, timeouts and cancellation.', ''].join('\n')
+const OPTIONS = ['# Page: Request Options', '', '# Request Options', '',
+  'Request options extend the standard fetch RequestInit with retry, hooks, timeout, prefixUrl, searchParams and a custom fetch implementation.', ''].join('\n')
+const ERRORS = ['# Page: Error Handling', '', '# Error Handling', '',
+  'Ky throws HTTPError for non-2xx responses and AggregateError when the retry budget is exhausted, keeping the original cause accessible for debugging.', ''].join('\n')
+const LIMITS = ['# Page: Limitations', '', '# Limitations', '',
+  'Ky does not support request or response body streaming through the hooks system, and it cannot cancel a download once the response started arriving.', ''].join('\n')
+
+function allPages() {
+  return [
+    { n: 1, title: 'Overview', text: OVERVIEW },
+    { n: 2, title: 'Quick Start', text: QUICKSTART },
+    { n: 3, title: 'Comparison and Design Philosophy', text: PHILOSOPHY },
+    { n: 4, title: 'Architecture', text: ARCH },
+    { n: 5, title: 'Request Options', text: OPTIONS },
+    { n: 6, title: 'Error Handling', text: ERRORS },
+    { n: 7, title: 'Limitations', text: LIMITS },
+  ]
+}
+
+test('proseParagraphs: strips headings, code, Relevant-files, images and bullets', () => {
+  const paras = proseParagraphs('# Page: T\n\n# T\n\nKy is a tiny library for\nmodern JS.\n\nRelevant files:\n- a.ts\n\n![img](x.png)\n\n```js\nconst x = 1\n```\n\n- Install via npm please.\n')
+  assert.deepEqual(paras, ['Ky is a tiny library for modern JS.', 'Install via npm please.'])
+})
+
+test('buildBrief: conclusion = overview lead paragraph, clamped to 240', async (t) => {
+  const { root, index } = await writeCache(t, 'satori/ky', allPages())
+  const brief = await buildBrief(index, root, { now: () => Date.parse('2026-01-20T00:00:00.000Z') })
+  assert.equal(brief.repo, 'satori/ky')
+  assert.equal(brief.pageCount, 7)
+  assert.equal(brief.generatedAt, new Date(Date.parse('2026-01-20T00:00:00.000Z')).toISOString())
+  assert.equal(brief.conclusion, 'Ky is a minimal HTTP client built on the modern fetch API. It was created because the official fetch API does not support request cancellation, an optimized retry mechanism, or request timeouts.')
+  assert.ok(brief.conclusion.length <= 240)
+})
+
+test('buildBrief: exactly 7 sections, fixed titles, numbering', async (t) => {
+  const { root, index } = await writeCache(t, 'satori/ky', allPages())
+  const brief = await buildBrief(index, root, {})
+  assert.deepEqual(brief.sections.map((s) => s.n), [1, 2, 3, 4, 5, 6, 7])
+  assert.deepEqual(brief.sections.map((s) => s.title), SECTION_TITLES)
+})
+
+test('buildBrief: sections pick pages by title; no page claimed twice', async (t) => {
+  const { root, index } = await writeCache(t, 'satori/ky', allPages())
+  const brief = await buildBrief(index, root, {})
+  const byN = Object.fromEntries(brief.sections.map((s) => [s.n, s]))
+  assert.deepEqual(byN[1].pages, ['Overview'])
+  assert.deepEqual(byN[2].pages, ['Comparison and Design Philosophy'])
+  assert.ok(byN[2].body.startsWith('【Comparison and Design Philosophy】'), 'excerpt labels the source page')
+  assert.deepEqual(byN[3].pages, ['Quick Start'])
+  assert.ok(byN[3].body.includes('```js') && byN[3].body.includes("import ky from 'ky'"), 'quick start carries first code block')
+  assert.ok(['Request Options', 'Error Handling'].every((x) => byN[4].pages.includes(x)), 's4 map pages')
+  assert.ok(byN[4].body.startsWith('- Request Options（约 '), 's4 line format')
+  assert.ok(byN[4].body.includes(' 字符'), 's4 char hint')
+  assert.deepEqual(byN[5].pages, ['Architecture'])
+  assert.deepEqual(byN[6].pages, ['Limitations'])
+  const claimed = brief.sections.flatMap((s) => s.pages)
+  assert.equal(new Set(claimed).size, claimed.length, 'no page used by two sections')
+})
+
+test('buildBrief: s7 lists every page numbered, overview first', async (t) => {
+  const { root, index } = await writeCache(t, 'satori/ky', allPages())
+  const brief = await buildBrief(index, root, {})
+  const body = brief.sections[6].body
+  const lines = body.split('\n')
+  assert.equal(lines.length, 7)
+  assert.ok(lines[0].startsWith('1. Overview（约 '), 'overview first')
+  assert.ok(lines[6].startsWith('7. Limitations（约 '))
+})
+
+test('buildBrief: caps — section bodies within maxSectionChars, conclusion within maxConclusionChars', async (t) => {
+  const long = '# Page: Overview\n\n# Overview\n\n' + 'sentence about ky. '.repeat(80)
+  const { root, index } = await writeCache(t, 'satori/ky', [{ n: 1, title: 'Overview', text: long }, ...allPages().slice(1)])
+  const brief = await buildBrief(index, root, { maxSectionChars: 300, maxConclusionChars: 120 })
+  assert.ok(brief.conclusion.length <= 120, 'conclusion capped')
+  for (const s of brief.sections) {
+    if (s.body === null) continue
+    assert.ok(s.body.length <= 300, 'section ' + s.n + ' length ' + s.body.length)
+  }
+})
+
+test('buildBrief: missing page files degrade silently; headings-only overview → fallback conclusion', async (t) => {
+  const { root, index } = await writeCache(t, 'x/y', [
+    { n: 1, title: 'Overview', text: '# Page: Overview\n\n# Overview\n\n## Sub\n' },
+  ])
+  await fs.rm(path.join(root, 'x__y', index.pages[0].file))
+  const brief = await buildBrief(index, root, {})
+  assert.ok(brief.conclusion.startsWith('暂无简介段落'), 'fallback conclusion')
+  assert.ok(brief.conclusion.includes('x/y'), 'fallback names the repo for the ask box')
+  assert.equal(brief.sections.length, 7)
+  assert.equal(brief.sections[0].body, null)
+  assert.ok(brief.sections[6].body.startsWith('1. Overview（约 '), 'reading path still lists titles')
+})
+
+test('buildBrief: no Overview-like title falls back to first page; empty pages safe', async (t) => {
+  const { root, index } = await writeCache(t, 'a/b', [{ n: 1, title: 'Alpha Thing', text: '# Page: Alpha Thing\n\n# Alpha Thing\n\nAlpha Thing is a widget platform for doing widget work well.' }])
+  const brief = await buildBrief(index, root, {})
+  assert.match(brief.conclusion, /^Alpha Thing is a widget/)
+  assert.ok(brief.sections[6].body.startsWith('1. Alpha Thing（约 '), 'single-page repo still gets a reading path')
+  const empty = await buildBrief({ repo: 'a/b', fetchedAt: null, totalChars: 0, pages: [] }, root, {})
+  assert.equal(empty.pageCount, 0)
+  assert.equal(empty.conclusion.includes('a/b'), true)
+  assert.equal(empty.sections[6].body, null)
+  assert.equal(empty.sections.every((s) => s.body === null || s.body === ''), true)
+})

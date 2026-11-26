@@ -1,7 +1,7 @@
 {
   "name": "dsh-deepwiki",
-  "version": "0.1.0",
-  "description": "DeepWiki repo documentation for DSH agents via MCP, with on-disk page cache and search",
+  "version": "0.3.0",
+  "description": "DeepWiki repo documentation for DSH agents via MCP, with on-disk page cache, search, and a web panel for cached-repo management",
   "type": "module",
   "main": "index.js",
   "license": "MIT",
@@ -12,16 +12,33 @@
   "scripts": {
     "test": "node --test"
   },
+  "icon": "icon.svg",
+  "exports": {
+    ".": "./index.js",
+    "./client": "./client.js",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg"
+  },
   "dsh": {
     "bundle": {
       "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "inject": [
+        "@deepseek-ai/dsh-client-locale",
+        "@deepseek-ai/dsh-client-ui-sidebar"
+      ]
     }
   },
   "files": [
     "index.js",
+    "client.js",
     "lib/",
     "skill/",
     "cordis.patch.yml",
+    "locale/*.json",
     "icon.svg",
     "README.md",
     "CHANGELOG.md",

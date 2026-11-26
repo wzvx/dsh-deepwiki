@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "DeepWiki",
+    "description": "Fetch GitHub repo docs via MCP with a local page cache, plus a web panel to manage cached repos (fetch, refresh, delete, cleanup, settings)."
+  }
+}
