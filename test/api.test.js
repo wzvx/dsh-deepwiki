@@ -9,6 +9,9 @@ import assert from 'node:assert/strict';
 import { createHandler, ApiError, distinctiveTerm } from '../lib/api.js';
 import { ManageError } from '../lib/manage.js';
 import { McpError } from '../lib/mcp.js';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
 
 function fakeReq({ method = 'GET', url = '/deepwiki/api/repos', body }) {
   const req = { method, url };
@@ -256,7 +259,7 @@ test('distinctiveTerm: longest non-stopword latin token; short/CJK questions →
   assert.equal(distinctiveTerm('42 and 7'), null)
 })
 
-test('POST /brief → buildBrief(index, cacheRoot, {now}) through the envelope; no fetch lock', async () => {
+test('POST /brief lang=en → wrapped local result via buildBrief(index, cacheRoot, {now}); no fetch lock', async () => {
   const seen = []
   const deps = baseDeps({
     loadIndex: async (root, repo) => repo === 'acme/widgets'
@@ -267,9 +270,9 @@ test('POST /brief → buildBrief(index, cacheRoot, {now}) through the envelope; 
       return { repo: index.repo, conclusion: 'c', sections: [] }
     },
   })
-  const ok = await call(deps, fakeReq({ method: 'POST', url: '/deepwiki/api/brief', body: { repo: 'acme/widgets' } }))
+  const ok = await call(deps, fakeReq({ method: 'POST', url: '/deepwiki/api/brief', body: { repo: 'acme/widgets', lang: 'en' } }))
   assert.equal(ok.statusCode, 200)
-  assert.deepEqual(ok.json().result, { repo: 'acme/widgets', conclusion: 'c', sections: [] })
+  assert.deepEqual(ok.json().result, { kind: 'local', source: 'local', note: null, brief: { repo: 'acme/widgets', conclusion: 'c', sections: [] } })
   assert.deepEqual(seen, [{ repo: 'acme/widgets', root: 'C:\\tmp\\cache', now: Date.parse('2026-01-20T00:00:00.000Z') }])
   assert.equal(deps._locks.size, 0, 'brief is read-only: never takes the fetch mutex')
 
@@ -280,6 +283,98 @@ test('POST /brief → buildBrief(index, cacheRoot, {now}) through the envelope; 
   const bad = await call(deps, fakeReq({ method: 'POST', url: '/deepwiki/api/brief', body: { repo: 'a/b/c' } }))
   assert.equal(bad.statusCode, 400)
   assert.equal(bad.json().error.code, 'BAD_REPO')
+})
+
+test('POST /brief zh: upstream md -> kind zh + wiki.zh.md; second call source=cache; force re-asks', async (t) => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'dsh-brief-zh-'))
+  t.after(() => fs.rm(root, { recursive: true, force: true }))
+  await fs.mkdir(path.join(root, 'acme__widgets'), { recursive: true })
+  let asks = 0
+  const ZH_MD = [
+    '一句话：Ky 是极简 HTTP 客户端。',
+    '',
+    '## 1. 一句话定位 + 它解决什么问题',
+    '正文一。',
+    '',
+    '## 3. 快速上手：安装 + 最小可运行示例',
+    '',
+    '```js',
+    "import ky from 'ky'",
+    '```',
+    '',
+    '## 7. 深入阅读路径',
+    '1. Overview',
+  ].join('\n')
+  const deps = baseDeps({
+    cacheRoot: root,
+    loadIndex: async () => ({ repo: 'acme/widgets', fetchedAt: '2026-01-18T00:00:00.000Z', pages: [{ n: 1, title: 'Overview', file: 'pages/01.md', chars: 3 }], totalChars: 3 }),
+    buildBrief: async () => { throw new Error('buildBrief must not run when zh brief succeeds') },
+    askQuestion: async (repo, question, opts) => {
+      asks++
+      assert.equal(repo, 'acme/widgets')
+      assert.ok(question.includes('简体中文'), 'prompt asks for Chinese output')
+      assert.ok(question.includes('## 7. 深入阅读路径'), 'prompt pins the 7-section outline')
+      assert.equal(opts.timeoutMs, 90000)
+      return ZH_MD
+    },
+  })
+  const first = await call(deps, fakeReq({ method: 'POST', url: '/deepwiki/api/brief', body: { repo: 'acme/widgets' } }))
+  assert.equal(first.statusCode, 200)
+  const p = first.json().result
+  assert.equal(p.kind, 'zh')
+  assert.equal(p.source, 'upstream')
+  assert.equal(p.note, null)
+  assert.equal(p.brief.conclusion, 'Ky 是极简 HTTP 客户端。')
+  assert.equal(p.brief.sections.length, 7)
+  assert.equal(p.brief.sections[1].body, null, 'missing section 2 is gap-filled, not invented')
+  assert.ok(p.brief.sections[2].body.includes('import ky'), 'fenced code survives parsing')
+  const cached = await fs.readFile(path.join(root, 'acme__widgets', 'wiki.zh.md'), 'utf8')
+  assert.ok(cached.startsWith('<!-- dsh-deepwiki-brief-zh fetchedAt=2026-01-18T00:00:00.000Z -->'), 'cache head binds fetchedAt')
+  assert.equal(asks, 1)
+
+  const second = await call(deps, fakeReq({ method: 'POST', url: '/deepwiki/api/brief', body: { repo: 'acme/widgets' } }))
+  const p2 = second.json().result
+  assert.equal(p2.kind, 'zh')
+  assert.equal(p2.source, 'cache')
+  assert.equal(p2.brief.conclusion, 'Ky 是极简 HTTP 客户端。')
+  assert.equal(asks, 1, 'cache hit must not ask upstream again')
+
+  const forced = await call(deps, fakeReq({ method: 'POST', url: '/deepwiki/api/brief', body: { repo: 'acme/widgets', force: true } }))
+  assert.equal(forced.json().result.source, 'upstream')
+  assert.equal(asks, 2, 'force bypasses the cache')
+})
+
+test('POST /brief zh fallbacks: upstream error or malformed md -> local excerpt + note; nothing half-cached', async (t) => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'dsh-brief-zh-bad-'))
+  t.after(() => fs.rm(root, { recursive: true, force: true }))
+  await fs.mkdir(path.join(root, 'acme__widgets'), { recursive: true })
+  const idx = { repo: 'acme/widgets', fetchedAt: '2026-01-18T00:00:00.000Z', pages: [{ n: 1, title: 'Overview', file: 'pages/01.md', chars: 3 }], totalChars: 3 }
+  const errDeps = baseDeps({
+    cacheRoot: root,
+    loadIndex: async () => idx,
+    buildBrief: async () => ({ repo: 'acme/widgets', conclusion: 'local c', sections: [] }),
+    askQuestion: async () => { throw new McpError('transient', 'HTTP 500') },
+  })
+  const r1 = await call(errDeps, fakeReq({ method: 'POST', url: '/deepwiki/api/brief', body: { repo: 'acme/widgets' } }))
+  const p1 = r1.json().result
+  assert.equal(r1.statusCode, 200)
+  assert.equal(p1.kind, 'local')
+  assert.equal(p1.source, 'local')
+  assert.equal(p1.brief.conclusion, 'local c')
+  assert.ok(p1.note.includes('中文速览生成失败'), 'note explains the upstream failure')
+  await assert.rejects(fs.stat(path.join(root, 'acme__widgets', 'wiki.zh.md')), 'failed generation must not be cached')
+
+  const badDeps = baseDeps({
+    cacheRoot: root,
+    loadIndex: async () => idx,
+    buildBrief: async () => ({ repo: 'acme/widgets', conclusion: 'local c', sections: [] }),
+    askQuestion: async () => 'just prose without any section headings at all',
+  })
+  const r2 = await call(badDeps, fakeReq({ method: 'POST', url: '/deepwiki/api/brief', body: { repo: 'acme/widgets' } }))
+  const p2 = r2.json().result
+  assert.equal(p2.kind, 'local')
+  assert.ok(p2.note.includes('7 段'), 'note explains the malformed format fallback')
+  await assert.rejects(fs.stat(path.join(root, 'acme__widgets', 'wiki.zh.md')))
 })
 
 test('POST /ask upstream success: term evidence + source=upstream, opts threaded', async () => {

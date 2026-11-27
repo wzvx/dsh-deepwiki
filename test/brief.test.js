@@ -7,7 +7,7 @@ import fs from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 
-import { buildBrief, proseParagraphs, SECTION_TITLES } from '../lib/brief.js'
+import { buildBrief, proseParagraphs, SECTION_TITLES, parseZhBrief, buildZhPrompt, readZhBrief, writeZhBrief, BRIEF_ZH_FILE } from '../lib/brief.js'
 
 async function tempRoot(t) {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'dsh-brief-'))
@@ -170,4 +170,59 @@ test('buildBrief: no Overview-like title falls back to first page; empty pages s
   assert.equal(empty.conclusion.includes('a/b'), true)
   assert.equal(empty.sections[6].body, null)
   assert.equal(empty.sections.every((s) => s.body === null || s.body === ''), true)
+})
+
+test('parseZhBrief: gap-fills 1..7, strips 一句话： and <details>, fenced ## lines are not headings', () => {
+  const md = [
+    '<details><summary>Relevant source files</summary>',
+    '',
+    '- [src/index.ts](src/index.ts)',
+    '</details>',
+    '',
+    '一句话：一个极简 HTTP 客户端。',
+    '',
+    '## 1. 一句话定位 + 它解决什么问题',
+    '第一段正文。',
+    '## 4. 核心概念与 API 地图',
+    '```md',
+    '## 9. 围栏内不算标题',
+    '```',
+    '## 7. 深入阅读路径',
+    '1. Overview',
+  ].join('\n')
+  const out = parseZhBrief(md, { repo: 'a/b', fetchedAt: 'x', pages: [{ n: 1 }], totalChars: 9 }, { now: () => 0 })
+  assert.ok(out, '3 real headings pass the >=2 gate')
+  assert.equal(out.repo, 'a/b')
+  assert.equal(out.conclusion, '一个极简 HTTP 客户端。')
+  assert.equal(out.sections.length, 7)
+  assert.equal(out.sections[0].body, '第一段正文。')
+  assert.equal(out.sections[1].body, null)
+  assert.equal(out.sections[3].title, SECTION_TITLES[3])
+  assert.ok(out.sections[3].body.includes('## 9. 围栏内不算标题'), 'fence body preserved as text')
+  assert.equal(out.pageCount, 1)
+})
+
+test('parseZhBrief: fewer than 2 headings, empty and junk inputs -> null', () => {
+  assert.equal(parseZhBrief('only ## 1. x body text without a second heading', {}, {}), null)
+  assert.equal(parseZhBrief('', {}, {}), null)
+  assert.equal(parseZhBrief(null, {}, {}), null)
+})
+
+test('buildZhPrompt pins repo name, Chinese wording and all 7 verbatim headings', () => {
+  const p = buildZhPrompt('acme/widgets')
+  assert.ok(p.includes('acme/widgets'))
+  assert.ok(p.includes('简体中文'))
+  SECTION_TITLES.forEach((title, i) => assert.ok(p.includes('## ' + (i + 1) + '. ' + title), 'outline line ' + (i + 1)))
+})
+
+test('writeZhBrief/readZhBrief roundtrip; refresh (fetchedAt change) invalidates', async (t) => {
+  const root = await tempRoot(t)
+  const index = { repo: 'acme/widgets', fetchedAt: '2026-01-18T00:00:00.000Z' }
+  await fs.mkdir(path.join(root, 'acme__widgets'), { recursive: true })
+  assert.equal(await readZhBrief(index, root), null, 'missing file')
+  assert.equal(await writeZhBrief(index, root, 'BODY-MD'), true)
+  assert.equal(await readZhBrief(index, root), 'BODY-MD')
+  assert.equal(await readZhBrief({ ...index, fetchedAt: '2026-02-02T00:00:00.000Z' }, root), null, 'stale head must not serve')
+  const raw = await fs.readFile(path.join(root, 'acme__widgets', BRIEF_ZH_FILE), 'utf8')
+  assert.ok(raw.startsWith('<!-- dsh-deepwiki-brief-zh fetchedAt=2026-01-18T00:00:00.000Z -->\n'))
 })

@@ -257,7 +257,8 @@ test('0.3.0 dictionaries carry brief/qa keys in both languages', () => {
   const { zh, en } = dictPair()
   for (const k of ['brief.title', 'brief.loading', 'brief.exit', 'brief.empty', 'ask.btn',
     'qa.placeholder', 'qa.noRepo', 'qa.asking', 'qa.source.upstream', 'qa.source.local',
-    'qa.evidence', 'qa.clear', 'err.BAD_QUESTION', 'act.brief']) {
+    'qa.evidence', 'qa.clear', 'err.BAD_QUESTION', 'act.brief',
+    'brief.src.cache', 'brief.src.upstream', 'brief.src.local']) {
     assert.ok(zh[k], k + ' in ZH')
     assert.ok(en[k], k + ' in EN')
   }
@@ -313,6 +314,42 @@ test('BriefCard compact mode drops the head for the modal container', () => {
   })
   assert.ok(nodes.some((n) => n.props.className === 'dw-brief'), 'card container still renders')
   assert.ok(!nodes.some((n) => n.props.className === 'dw-brief-head'), 'compact hides the head; modal provides title/close')
+})
+
+test('mdInline/mdBlocks render the standalone markdown subset (client must not depend on host primitives)', () => {
+  const { React } = collectReact()
+  const module = bootModule(React)
+  const { mdInline, mdBlocks } = module.__internals
+  const inl = mdInline('Use `ky.extend()` for **bold** plus [docs](https://e.dev) and [README.md:38]()', 'x')
+  assert.ok(inl.some((n) => n && n.type === 'code' && n.kids.includes('ky.extend()')))
+  assert.ok(inl.some((n) => n && n.type === 'strong' && n.kids.includes('bold')))
+  assert.ok(inl.some((n) => n && n.type === 'a' && n.props.href === 'https://e.dev'))
+  assert.ok(inl.some((n) => n && n.type === 'code' && n.kids.includes('README.md:38')), 'file:line citation renders as inline code')
+  const blocks = mdBlocks('# Head\nplain line one\nline two\n\n- a\n- b\n\n1. x\n\n> quote\n\n```js\nconst a = 1\n```\n\n---')
+  assert.ok(blocks.some((n) => n.props.className === 'dw-md-h' && n.kids.includes('Head')))
+  assert.ok(blocks.some((n) => n.props.className === 'dw-md-p' && n.kids.includes('plain line one line two')))
+  const ul = blocks.find((n) => n.type === 'ul')
+  assert.ok(ul && ul.kids.filter((k) => k && k.type === 'li').length === 2)
+  const ol = blocks.find((n) => n.type === 'ol')
+  assert.ok(ol && ol.kids.filter((k) => k && k.type === 'li').length === 1)
+  assert.ok(blocks.some((n) => n.props.className === 'dw-md-bq' && n.kids.includes('quote')))
+  assert.ok(blocks.some((n) => n.props.className === 'dw-md-pre' && n.kids.some((k) => k && k.type === 'code' && k.kids.includes('const a = 1'))), 'mermaid/js fences render as code blocks')
+  assert.ok(blocks.some((n) => n.props.className === 'dw-md-hr'))
+})
+
+test('BriefCard surfaces note + source chip from the wrapped /brief result', () => {
+  const { React, nodes } = collectReact()
+  const module = bootModule(React)
+  const zh = dictPair().zh
+  module.__components.BriefCard({
+    t: (k) => zh[k] || k,
+    brief: { repo: 'acme/widgets', conclusion: 'C', sections: [] },
+    source: 'local',
+    note: '中文速览生成失败（HTTP 500），已回退本地摘录',
+    compact: true,
+  })
+  assert.ok(nodes.some((n) => n.props.className === 'dw-brief-src' && n.kids.includes(zh['brief.src.local'])))
+  assert.ok(nodes.some((n) => n.props.className === 'dw-qa-note' && n.kids.includes('中文速览生成失败（HTTP 500），已回退本地摘录')))
 })
 
 

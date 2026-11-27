@@ -2,11 +2,13 @@
 
 ## 0.3.0 - 2026-11-24
 
-三期：统一搜索框 + 独立速览弹窗（面板体验三条反馈落地）。
+三期：统一搜索框 + 独立速览弹窗（面板体验三条反馈落地）；后续两轮反馈（速览内容清洗、中文翻译与 Markdown 渲染）同版本一并落地。
 
 - 「最近使用」宽度跟随搜索框：主界面内容统一收进一条 max-width 770px 的中栏（.dw-home-col），抓取框、问答串、最近使用共享同一宽度
 - 搜索框自动去空白：输入内容先去掉全部空白再按 owner/repo 判定，「satori / ky」「 satori/ky 」都能正常抓取；识别不了的输入视为提问内容
 - 抓取成功后以独立弹窗呈现「一句话结论 + 7 段式速览」：新增 lib/brief.js，纯本地（无网络无 LLM）按页标题把缓存页映射进 deepwiki-brief 技能的固定 7 段模板；Overview 首段作一句话结论，各段可折叠、标注来源页；弹窗抓取结束自动弹出，也可由仓库行悬停「速览」图标随时打开，主界面不再平铺速览；已有缓存时首屏自动聚焦最新仓库（输入框直接变提问框）；摘录清洗（Tencent/LoopForge 实盘暴露）：剥离页内 <details> 源码文件清单、[file.ext:12-34]() 式行引用、图片与 ** 加粗标记，Engine/Platform/Backend 等实现类页标题归入「架构一览」，无理念页时按首段论据兜底
+- 中文速览：DeepWiki MCP 无语言开关（tools/list 实测 ask_wiki_question 仅 repoName/question），改为向官方问答发一次按 7 段模板逐字定型的中文提问，整篇中文文档缓存为各仓库目录的 wiki.zh.md（头行绑定 index.fetchedAt，刷新抓取即失效重建）；上游失败或未按格式返回时自动回退离线英文摘录并在弹窗标注来源与原因；POST /brief 请求体新增 lang/force，响应包裹为 {kind, source, note, brief}；lib/brief.js 新增 buildZhPrompt/parseZhBrief/readZhBrief/writeZhBrief
+- 面板 Markdown 渲染：宿主 MarkdownText 不可复用（dsh-doc-refs practices.md 禁止把 Harness Client 包 require 为模块，且 ui-primitives 不注册进 __ModuleLoader__），client.js 自带迷你渲染器 mdBlocks/mdInline（标题/有序无序列表/围栏代码/引用/hr/粗斜体/行内码/链接；[README.md:38]() 式空链接按行内码保留文本；mermaid 等语言围栏按代码块展示），速览正文、一句话结论与追问回答统一走它；字典新增 brief.src.cache/upstream/local 三键（zh/en 同步）
 - 搜索框即后续问答入口：聚焦仓库后占位符切换为提问提示，回车走新增 POST /ask —— 本地证据检索（取最长非停用词做单关键词检索，遵循 lib/search.js 行内 AND 语义）+ 上游 ask_wiki_question 单次尝试（与 deepwiki_ask 同裁定：不重试），上游不可用时降级为本地证据并标注来源
 - 后端新增 POST /brief、POST /ask 路由：只读缓存不占抓取锁，未缓存返回 404 NO_CACHE 绝不静默联网；createHandler deps 新增 loadIndex/buildBrief/searchPages/askQuestion 注入口，新增测试全部离线
 - zh/en 字典各新增 14 键（brief.*、qa.*、ask.btn、act.brief、err.BAD_QUESTION），双语键集保持一致；仓库行点击聚焦，「换仓库」退出；测试新增 brief/api/client 三层用例

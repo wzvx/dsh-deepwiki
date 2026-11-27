@@ -43,12 +43,12 @@ AI：（search + page 本地缓存作答，附页码出处）
 | 区域 | 能做什么 |
 | --- | --- |
 | 搜索框（抓取 + 追问一体） | 输入 `owner/repo` 回车抓取——空格随意，`satori / ky`、` satori/ky ` 都会自动去除空白后识别；命中新鲜缓存秒回（`fromCache`），全量抓取约 5–30 秒。聚焦某个仓库后，同一个框就是问答入口：输入任何问题回车，先按最长实义词检索本地缓存给出证据，再向上游官方问答发起单次尝试（`askTimeoutMs` 超时控制），上游不可用时自动降级为本地证据并标注来源 |
-| 一句话结论 + 7 段式速览 | 抓取成功后自动弹出独立速览弹窗，也可随时点仓库行悬停的「速览」图标再看：Overview 首段作一句话结论，下面固定 7 段（定位 / 设计理念 / 快速上手 / 概念与 API / 架构 / 边界与坑 / 深入阅读路径），各段可折叠、标注来源页。纯本地由缓存页组装，无额外网络请求；主界面本身不平铺速览内容 |
+| 一句话结论 + 7 段式速览 | 抓取成功后自动弹出独立速览弹窗，也可随时点仓库行悬停的「速览」图标再看。中文界面下默认走「中文速览」：让 DeepWiki 官方问答按 deepwiki-brief 技能的同一套 7 段模板用中文重写整篇文档（首次约 1–2 分钟），成功后缓存在该仓库目录的 `wiki.zh.md`——秒开、刷新抓取后自动失效重建；上游不可用或格式不符时回退离线本地摘录（Overview 首段作一句话结论，按页标题映射进 7 段模板），弹窗内标注来源与回退原因。主界面本身不平铺速览内容 |
 | 最近使用 | 中栏内只列最近 3 个仓库（按抓取时间倒序），宽度与搜索框一致；右上角 ⏱ 图标进入「历史缓存仓库」全量列表（左上角 ← 返回） |
 | 仓库行 | 状态点（新鲜 / 即将过期 / 已过期 / 索引损坏）+ 仓库名 + `N 页 · 体积 · M 天前`；点击该行即聚焦（输入框切换为提问态），悬停浮现「速览」「刷新 ↻」「删除 ✕」，抓取时间悬停可见。已有缓存时首屏自动聚焦最新仓库 |
 | ⚙ 设置弹窗 | `ttlDays` / `pageMaxChars` / `askTimeoutMs` 三项整数保存后插件自动重启生效；只读展示缓存目录与版本；「维护」区「清理过期」「清空全部」（均二次确认），弹窗底部附反馈问题与作者署名。`dataDir` 与 `skillsDir` 仍只在 profile 配置里手改（改路径会孤立旧缓存） |
 
-索引损坏的仓库可以删除、不能刷新；同一仓库并发抓取返回 409 提示；未缓存仓库直接提问返回明确提示（NO_CACHE），绝不静默联网抓取。速览与追问只读缓存，不占用抓取锁。面板写入的是 profile 中本插件行的配置，与手写配置同一份数据，无额外存储。
+索引损坏的仓库可以删除、不能刷新；同一仓库并发抓取返回 409 提示；未缓存仓库直接提问返回明确提示（NO_CACHE），绝不静默联网抓取。速览与追问只读缓存，不占用抓取锁（唯一例外是中文速览的首次上游生成，走普通问答通道）。弹窗与追问回答按 Markdown 渲染：标题、列表、代码块、粗斜体、行内码、链接；mermaid 等语言围栏按代码块展示。面板写入的是 profile 中本插件行的配置，与手写配置同一份数据，无额外存储。
 
 ## 安装
 
@@ -81,7 +81,7 @@ plugin_manager → install_bundle → target: 本仓库目录的绝对路径
 
 ## 开发者
 
-`npm test` 全离线（注入 fetchImpl + 临时目录 + vm 沙箱假 React），148 个用例。仓库结构：`index.js`（装配 + HTTP 路由注册）、`client.js`（面板，宿主 `__ModuleLoader__` 工厂）、`lib/mcp.js`（官方 MCP 客户端）、`lib/cache.js`（原子缓存/切页）、`lib/search.js`、`lib/manage.js`（列缓存/删除/清理，路径双保险）、`lib/api.js`（`/deepwiki/api` 纯函数 handler 工厂）、`lib/tools.js`（四工具定义）、`lib/skill-install.js`（技能托管自装）、`skill/SKILL.md`（七段模板）、`locale/{zh,en}.json`（插件元信息）。
+`npm test` 全离线（注入 fetchImpl + 临时目录 + vm 沙箱假 React），179 个用例。仓库结构：`index.js`（装配 + HTTP 路由注册）、`client.js`（面板，宿主 `__ModuleLoader__` 工厂）、`lib/mcp.js`（官方 MCP 客户端）、`lib/cache.js`（原子缓存/切页）、`lib/search.js`、`lib/manage.js`（列缓存/删除/清理，路径双保险）、`lib/api.js`（`/deepwiki/api` 纯函数 handler 工厂）、`lib/brief.js`（7 段速览：离线摘录 + 中文简报解析/缓存）、`lib/tools.js`（四工具定义）、`lib/skill-install.js`（技能托管自装）、`skill/SKILL.md`（七段模板）、`locale/{zh,en}.json`（插件元信息）。
 
 面板联调循环：改完 `client.js` / `index.js` 后，在插件管理里把本插件**关→开**即可热生效（宿主借这次 fiber 重建重扫 bundle 元数据、更新 rev 并重新执行 apply），**无需刷新页面、无需重启宿主**；首次拿到本条修复需要重启一次宿主（清掉旧版泄漏的工具注册并加载新代码），之后拨动就是实时的。仅当改动 `package.json`（如 `dsh.client` 声明）时才需要重启宿主。「拨动后面板消失」是三层叠加的 bug，均已修复：① 服务端 `ctx.tools.register()` 返回的 dispose 被丢弃，fiber 销毁后四个工具滞留全局注册表，重新激活撞名抛 `tool "deepwiki_fetch" is already registered`，入口整体「未激活」——dispose 已挂进 `ctx.effect`（one-pack 同款）；② 宿主会把 bundle 文本在同一全局作用域**重复 eval**，我们原先把 `const NS/CSS/ZH/...` 放在顶层，第二次执行解析期就抛 `SyntaxError: Identifier 'NS' has already been declared`，整个 bundle 死亡——现所有声明都收进 factory 内部，顶层零绑定（one-pack 同款结构）；③ 客户端 apply 对半挂载 ctx 的 `ctx.locale` / `ctx.effect` 读取加了守卫。
 
