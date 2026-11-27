@@ -70,6 +70,14 @@ test('proseParagraphs: strips headings, code, Relevant-files, images and bullets
   assert.deepEqual(paras, ['Ky is a tiny library for modern JS.', 'Install via npm please.'])
 })
 
+test('proseParagraphs: drops <details> source lists and file:line citations (LoopForge format)', () => {
+  const paras = proseParagraphs('# Page: Overview\n\n# Overview\n\n<details>\n<summary>Relevant source files</summary>\n\nThe following files were used as context for generating this wiki page:\n\n- [.env.example](.env.example)\n- [README.md](README.md)\n\n</details>\n\nKy is a platform for teams [README.md:38](). It unifies **Main Bot** interactions [design.md:1-12]() and more [a.md:1](), [b.md:2]().\n\n- **Backend**: the core engine [server.go:69-96]().\n')
+  assert.deepEqual(paras, [
+    'Ky is a platform for teams. It unifies Main Bot interactions and more.',
+    'Backend: the core engine.',
+  ])
+})
+
 test('buildBrief: conclusion = overview lead paragraph, clamped to 240', async (t) => {
   const { root, index } = await writeCache(t, 'satori/ky', allPages())
   const brief = await buildBrief(index, root, { now: () => Date.parse('2026-01-20T00:00:00.000Z') })
@@ -103,6 +111,19 @@ test('buildBrief: sections pick pages by title; no page claimed twice', async (t
   assert.deepEqual(byN[6].pages, ['Limitations'])
   const claimed = brief.sections.flatMap((s) => s.pages)
   assert.equal(new Set(claimed).size, claimed.length, 'no page used by two sections')
+})
+
+test('buildBrief: platform/engine titles claim s5 even without an Architecture page', async (t) => {
+  const pages = [
+    { n: 1, title: 'Overview', text: '# Page: Overview\n\n# Overview\n\nLoopForge is a self-hosted orchestration platform for teams. It manages sandboxed workspaces and delivery pipelines.\n\nThe platform is structured into modular layers.\n' },
+    { n: 2, title: 'Backend Platform (Go)', text: '# Page: Backend Platform (Go)\n\n# Backend Platform (Go)\n\nThe Go backend hosts the orchestration engine, the HTTP API router and the persistence layer.\n' },
+    { n: 3, title: 'Orchestration Engine', text: '# Page: Orchestration Engine\n\n# Orchestration Engine\n\nThe engine schedules runs across runners with checkpointing and approval gates.\n' },
+  ]
+  const { root, index } = await writeCache(t, 'acme/tf', pages)
+  const brief = await buildBrief(index, root, {})
+  const byN = Object.fromEntries(brief.sections.map((s) => [s.n, s]))
+  assert.ok(byN[5].pages.length >= 1, 's5 claims implementation pages by new title pool')
+  assert.ok(byN[5].body, 's5 body present')
 })
 
 test('buildBrief: s7 lists every page numbered, overview first', async (t) => {
