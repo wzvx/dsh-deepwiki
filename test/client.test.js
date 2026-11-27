@@ -257,7 +257,7 @@ test('0.3.0 dictionaries carry brief/qa keys in both languages', () => {
   const { zh, en } = dictPair()
   for (const k of ['brief.title', 'brief.loading', 'brief.exit', 'brief.empty', 'ask.btn',
     'qa.placeholder', 'qa.noRepo', 'qa.asking', 'qa.source.upstream', 'qa.source.local',
-    'qa.evidence', 'qa.clear', 'err.BAD_QUESTION']) {
+    'qa.evidence', 'qa.clear', 'err.BAD_QUESTION', 'act.brief']) {
     assert.ok(zh[k], k + ' in ZH')
     assert.ok(en[k], k + ' in EN')
   }
@@ -300,6 +300,19 @@ test('BriefCard renders conclusion, 7-section bodies and the empty fallback', ()
   assert.equal(nodes.filter((n) => n.props.className === 'dw-brief-sec').length, 2, 'one details row per section')
   assert.ok(nodes.some((n) => typeof n.props.className === 'string' && n.props.className.includes('dw-brief-exit')), 'exit button releases the focus')
   assert.ok(nodes.some((n) => n.kids.includes(zh['brief.empty'])), 'bodyless section falls back to placeholder text')
+})
+
+test('BriefCard compact mode drops the head for the modal container', () => {
+  const { React, nodes } = collectReact()
+  const module = bootModule(React)
+  const zh = dictPair().zh
+  module.__components.BriefCard({
+    t: (k) => zh[k] || k,
+    brief: { repo: 'acme/widgets', conclusion: 'C', sections: [{ n: 1, title: 'S1', body: 'B', pages: [] }] },
+    compact: true,
+  })
+  assert.ok(nodes.some((n) => n.props.className === 'dw-brief'), 'card container still renders')
+  assert.ok(!nodes.some((n) => n.props.className === 'dw-brief-head'), 'compact hides the head; modal provides title/close')
 })
 
 

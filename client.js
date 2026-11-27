@@ -139,6 +139,10 @@
         .dw-brief-pages { margin-left:auto; flex:none; font-size:10.5px; color:var(--dsw-alias-label-caption,#8b8b97); }
         .dw-brief-body { white-space:pre-wrap; overflow-wrap:anywhere; font-size:12px; line-height:1.7; color:var(--dsw-alias-label-secondary,#4a4a55); margin:2px 0 8px; max-height:260px; overflow:auto; }
         .dw-brief-loading { display:flex; align-items:center; gap:8px; margin-top:16px; font-size:12px; color:var(--dsw-alias-label-tertiary,#9a9aa6); }
+        .dw-brief-modal { width:680px; }
+        .dw-brief-modal .dw-dhead h2 { display:flex; align-items:baseline; gap:8px; min-width:0; }
+        .dw-brief-modal .dw-brief { margin-top:0; border:none; padding:0 0 6px; background:none; }
+        .dw-brief-modal .dw-brief-loading { margin:4px 0 12px; }
         .dw-qa { margin-top:14px; display:flex; flex-direction:column; gap:10px; }
         .dw-qa-clear { align-self:flex-end; }
         .dw-qa-item { border:1px solid var(--dsw-alias-border-l2,#ececf2); border-radius:12px; padding:10px 12px 12px; background:color-mix(in srgb,var(--dsw-alias-bg-base,#ffffff) 55%,transparent); }
@@ -195,6 +199,7 @@
           'badge.expired': '已过期',
           'badge.corrupt': '索引损坏',
           'age.days': '{d} 天',
+          'act.brief': '速览',
           'act.refresh': '重新抓取',
           'act.delete': '删除',
           'act.cancel': '取消',
@@ -284,6 +289,7 @@
           'badge.expired': 'Expired',
           'badge.corrupt': 'Corrupt index',
           'age.days': '{d}d',
+          'act.brief': 'Brief',
           'act.refresh': 'Re-fetch',
           'act.delete': 'Delete',
           'act.cancel': 'Cancel',
@@ -522,10 +528,16 @@ function PanelFooter({ t }) {
               h('a', { href: REPO_URL, target: '_blank', rel: 'noreferrer' }, AUTHOR_NAME)))
         }
 
-        // 7段式速览卡：后端 lib/brief.js 从缓存页摘录组装，这里只渲染。
-        function BriefCard({ t, brief, onExit }) {
+        function BookIcon() {
+          return h('svg', { viewBox: '0 0 16 16', fill: 'none', stroke: 'currentColor', 'stroke-width': 1.5, 'stroke-linecap': 'round', 'stroke-linejoin': 'round', 'aria-hidden': true },
+            h('path', { d: 'M8 3.8C6.9 3.1 5.6 2.8 3.3 2.8v9.7c2.3 0 3.6.3 4.7 1 1.1-.7 2.4-1 4.7-1V2.8c-2.4 0-3.6.3-4.7 1z' }),
+            h('path', { d: 'M8 3.8v9.7' }))
+        }
+
+        // 7段式速览：后端 lib/brief.js 从缓存页摘录组装，这里只渲染（弹窗内）。
+        function BriefCard({ t, brief, onExit, compact }) {
           return h('div', { className: 'dw-brief' },
-            h('div', { className: 'dw-brief-head' },
+            compact ? null : h('div', { className: 'dw-brief-head' },
               h('span', null, t('brief.title')),
               h('span', { className: 'dw-brief-repo', title: brief.repo }, brief.repo),
               onExit ? h('button', { className: 'dw-link dw-brief-exit', onClick: onExit }, t('brief.exit')) : null),
@@ -550,7 +562,8 @@ function PanelFooter({ t }) {
           const [settingsOpen, setSettingsOpen] = useState(false)
           const [view, setView] = useState('home')
           const [focus, setFocus] = useState(null)
-          const [brief, setBrief] = useState(null)
+          const [brief, setBrief] = useState(null) // {repo, loading, data, error}
+          const [briefOpen, setBriefOpen] = useState(null)
           const [qa, setQa] = useState([])
           const [adopted, setAdopted] = useState(false)
           const ttl = (config && config.current && config.current.ttlDays) || 7
@@ -613,6 +626,8 @@ function PanelFooter({ t }) {
               setInputs((p) => ({ ...p, repo: '' }))
               await loadAll()
               focusRepo(repo)
+              setBriefOpen(repo) // 抓取成功 → 弹窗直接呈现一句话结论 + 7 段速览
+              runBrief(repo)
             } catch (err) {
               setMsg({ kind: 'error', text: apiErrorText(err, t) })
             } finally {
@@ -620,21 +635,23 @@ function PanelFooter({ t }) {
             }
           }
 
-          // ==== 一框两用：抓取 / 速览 / 追问 ====
+          // ==== 一框两用：抓取 / 追问；速览收进弹窗，主界面不再平铺 ====
           const runBrief = async (repo) => {
-            setBrief(null)
-            setB('brief', true)
+            setBrief({ repo, loading: true })
             try {
-              setBrief(await api('/brief', { body: { repo }, timeoutMs: 15000 }))
+              setBrief({ repo, data: await api('/brief', { body: { repo }, timeoutMs: 15000 }) })
             } catch (err) {
-              if (!err || err.code !== 'NO_CACHE') setMsg({ kind: 'error', text: apiErrorText(err, t) })
-            } finally {
-              setB('brief', false)
+              setBrief({ repo, error: apiErrorText(err, t) })
             }
           }
+          const openBrief = (repo) => {
+            setBriefOpen(repo)
+            if (!(brief && brief.repo === repo && (brief.data || brief.loading))) runBrief(repo)
+          }
+          const closeBrief = () => setBriefOpen(null)
 
-          const focusRepo = (repo) => { setFocus(repo); setQa([]); runBrief(repo) }
-          const leaveFocus = () => { setFocus(null); setBrief(null); setQa([]) }
+          const focusRepo = (repo) => { setFocus(repo); setQa([]) }
+          const leaveFocus = () => { setFocus(null); setQa([]) }
 
           const runAsk = async (question) => {
             const repo = focus
@@ -745,6 +762,7 @@ function PanelFooter({ t }) {
               h('span', { className: 'dw-row-state' }, t('badge.' + kind)),
               h('span', { className: 'dw-row-meta', title: row.fetchedAt ? fmtDate(row.fetchedAt) : '' }, metaBits),
               h('span', { className: 'dw-row-act', onClick: (e) => e.stopPropagation() },
+                kind !== 'corrupt' && h('button', { className: 'dw-act-btn', disabled: busyRow, title: t('act.brief'), 'aria-label': t('act.brief'), onClick: () => openBrief(row.repo) }, h(BookIcon)),
                 kind !== 'corrupt' && h('button', { className: 'dw-act-btn', disabled: busyRow, title: t('act.refresh'), 'aria-label': t('act.refresh'), onClick: () => runFetch(row.repo, true) }, busyRow ? h('i', { className: 'dw-spin' }) : h(RefreshIcon)),
                 h('button', { className: 'dw-act-btn dw-act-del', disabled: busyRow, title: t('act.delete'), 'aria-label': t('act.delete'), onClick: () => setModal({ kind: 'delete', repo: row.repo }) }, h(XIcon))))
           }
@@ -813,10 +831,6 @@ function PanelFooter({ t }) {
                         ? h('i', { className: 'dw-spin dw-spin-inv' })
                         : h('svg', { viewBox: '0 0 16 16', width: 17, height: 17, fill: 'none', stroke: 'currentColor', strokeWidth: 1.8, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true },
                             h('path', { d: 'M8 12.5v-9' }), h('path', { d: 'M4.2 7.8 8 4l3.8 3.8' }))))),
-                  focus && busy.brief
-                    ? h('div', { className: 'dw-brief-loading', key: 'bl' }, h('i', { className: 'dw-spin' }), h('span', null, t('brief.loading')))
-                    : null,
-                  focus && brief && brief.repo === focus ? h(BriefCard, { key: 'brief', t, brief, onExit: leaveFocus }) : null,
                   focus && qa.length
                     ? h('div', { className: 'dw-qa', key: 'qa' },
                         [h('button', { className: 'dw-link dw-qa-clear', key: 'clear', onClick: () => setQa([]) }, t('qa.clear'))].concat(qa.map(qaItem)))
@@ -844,6 +858,17 @@ function PanelFooter({ t }) {
             onCleanup: (kind) => setModal({ kind }),
           }) : null,
           rowModalProps ? h(Modal, rowModalProps) : null,
+          briefOpen ? h('div', { className: 'dw-modal-mask', key: 'bmask', onMouseDown: closeBrief },
+            h('div', { className: 'dw-modal dw-brief-modal', onMouseDown: (e) => e.stopPropagation() },
+              h('div', { className: 'dw-dhead' },
+                h('h2', null, t('brief.title'), h('span', { className: 'dw-brief-repo', title: briefOpen }, briefOpen)),
+                h('button', { className: 'dw-ico', onClick: closeBrief, title: t('settings.close'), 'aria-label': t('settings.close') }, h(XIcon))),
+              h('div', { className: 'dw-dbody' },
+                !brief || brief.repo !== briefOpen || brief.loading
+                  ? h('div', { className: 'dw-brief-loading' }, h('i', { className: 'dw-spin' }), h('span', null, t('brief.loading')))
+                  : brief.error
+                    ? h('div', { className: 'dw-msg dw-msg-error' }, brief.error)
+                    : h(BriefCard, { t, brief: brief.data, compact: true })))) : null,
         )
         }
 
