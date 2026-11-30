@@ -221,13 +221,18 @@ test('panel renders quiet catalog: brand header, fetch bar, skeleton rows, off-c
   assert.ok(nodes.some((n) => n.props.title === zh['history']), 'history entry top-right')
   assert.ok(!nodes.some((n) => n.props.title === zh['back']), 'no back button on home')
   assert.ok(nodes.some((n) => typeof n.props.className === 'string' && n.props.className.indexOf('dw-skel') === 0), 'skeleton rows while loading')
-  // Vertical centering of the search box: the column fills the viewport and
-  // two auto margins split the free space 50/50 above the box and above the
-  // bottom-pinned recent list; long content collapses them back to flow.
+  // Vertical centering: the column fills the viewport; the fetch box holds the
+  // top auto margin and the LAST visible child (list / qa / empty, via the base
+  // rules' margin-bottom:auto) the bottom one, so box+list center as one group
+  // with the list directly under the box. Long content collapses to flow.
   assert.match(clientSrc, /\.dw-home-col \{[^}]*flex:1 1 auto/, 'home column fills the remaining viewport height')
-  assert.match(clientSrc, /\.dw-home-col > \.dw-fetch-wrap \{[^}]*margin:auto 0 0/, 'search box centered in the space above the list')
-  assert.match(clientSrc, /\.dw-home-col > \.dw-sec-label \{[^}]*margin-top:auto/, 'recent label pins the list to the bottom')
-  assert.ok(nodes.some((n) => n.props.className === 'dw-list dw-list-skel'), 'skeleton list carries the bottom-pin class')
+  assert.match(clientSrc, /\.dw-home-col > \.dw-fetch-wrap \{[^}]*margin:auto 0 0/, 'top auto margin centers the search box with the list right below it')
+  assert.doesNotMatch(clientSrc, /\.dw-home-col > \.dw-sec-label \{[^}]*margin-top:auto/, 'recent list is not pinned to the viewport bottom')
+  assert.match(clientSrc, /\.dw-home-col > \.dw-qa \{[^}]*margin-bottom:auto/, 'qa thread takes the bottom auto margin when visible')
+  // While an answer thread is on screen the recent list must be hidden (same
+  // ternary chain), and clicking 清空问答 (setQa([])) brings it back.
+  assert.match(clientSrc, /focus && qa\.length\s*\?\s*h\('div', \{ className: 'dw-qa'[\s\S]{0,400}?: repos !== null && repos\.length === 0/, 'recent group and qa thread are mutually exclusive branches')
+  assert.doesNotMatch(clientSrc, /className: 'dw-list dw-list-skel'/, 'skeleton list is a plain dw-list (base bottom-auto applies)')
   assert.ok(!nodes.some((n) => n.props.className === 'dw-foot'), 'footer not on main screen')
   assert.ok(!nodes.some((n) => n.type === 'img' && String(n.props.src).includes('wzvx.png')), 'no avatar on main screen')
 })
