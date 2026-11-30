@@ -660,12 +660,19 @@ function PanelFooter({ t }) {
             note ? h('div', { className: 'dw-qa-note' }, note) : null,
             brief.conclusion ? h('div', { className: 'dw-brief-concl' }, mdInline(brief.conclusion, 'bc')) : null,
             source ? h('div', { className: 'dw-brief-src' }, t('brief.src.' + source)) : null,
-            (brief.sections || []).map((s) => h('details', { className: 'dw-brief-sec', key: 's' + s.n, defaultOpen: true },
-              h('summary', null,
-                h('span', { className: 'dw-brief-num' }, s.n + '/7'),
-                h('span', null, s.title),
-                s.pages && s.pages.length ? h('span', { className: 'dw-brief-pages' }, t('row.pages', { n: s.pages.length })) : null),
-              h('div', { className: 'dw-brief-body dw-md' }, s.body ? mdBlocks(s.body) : t('brief.empty')))))
+            (brief.sections || []).map((s) => h(BriefSection, { key: 's' + s.n, t, s })))
+        }
+
+        // 受控展开：宿主 React 不一定兑现 details 的 defaultOpen（实测反馈「默认展开没生效」），
+        // 改为 state 驱动 open 属性，onToggle 把 DOM 上的开合同步回 state。默认全展开。
+        function BriefSection({ t, s }) {
+          const [open, setOpen] = useState(true)
+          return h('details', { className: 'dw-brief-sec', open: open, onToggle: (ev) => setOpen(ev.target.open) },
+            h('summary', null,
+              h('span', { className: 'dw-brief-num' }, s.n + '/7'),
+              h('span', null, s.title),
+              s.pages && s.pages.length ? h('span', { className: 'dw-brief-pages' }, t('row.pages', { n: s.pages.length })) : null),
+            h('div', { className: 'dw-brief-body dw-md' }, s.body ? mdBlocks(s.body) : t('brief.empty')))
         }
 
 
