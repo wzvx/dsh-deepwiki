@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.4.0 - 2026-11-30
 
 - 中英双语跟随宿主语言：`makeT` 原本在 apply() 时一次性冻结语言（宿主切英文后面板仍中文），现在每次调用都重新解析 `locale.getLocale()`（对齐 one-pack 写法），`t.lang` 改为 getter，切换 DSH 语言后无需重挂载即生效；英文模式下 `POST /brief` 的 `lang=en` 现在真正产出英文速览——`lib/brief.js` 新增 `SECTION_TITLES_EN` 与 `lang` 选项，7 段标题、摘录页标签（【】→[]）、字符数提示（（约 N 字符）→ (~N chars)）、无简介兜底句全部本地化，`lib/api.js` 把 lang 透传给 `buildBrief`；EN `brief.loading` 文案改为如实描述本地摘录（不再提上游 1–2 分钟）；`client.test.js` 补「同一 t 实例 en↔zh 实时切换 + 英文渲染」测试，`brief.test.js` 补 lang=en 断言，`api.test.js` 断言 lang 透传
 - 面板修复：仓库行与顶栏的体积显示「0 B」——`lib/manage.js` 的 `listRepos` 调用 `walkDir(dir)` 时漏传 `maxEntries`，循环守卫 `seen < undefined` 首次即为假，目录遍历从未执行、体积恒为 0；现在 `walkDir` 带默认上限 50000，`listRepos` 改走 `dirBytes(dir)`，`manage.test.js` 补「bytes > 0 且等于 dirBytes」回归断言

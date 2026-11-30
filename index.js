@@ -28,6 +28,9 @@ import { createHandler, ApiError, sendJson } from './lib/api.js';
 // 二期加入 'webServer'：本地面板（client.js）通过 /deepwiki/api 管理缓存仓库。
 export const inject = ['tools', 'webServer'];
 
+// 宿主按这个导出识别插件（与 cordis.patch.yml 的 id 一致）。
+export const name = 'deepwiki';
+
 // Version + skill source resolved relative to this module, not process.cwd():
 // survives wherever the bundle gets installed.
 // index.js lives beside package.json, so './package.json' (a '../' here would
