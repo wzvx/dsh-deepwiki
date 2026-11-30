@@ -221,6 +221,13 @@ test('panel renders quiet catalog: brand header, fetch bar, skeleton rows, off-c
   assert.ok(nodes.some((n) => n.props.title === zh['history']), 'history entry top-right')
   assert.ok(!nodes.some((n) => n.props.title === zh['back']), 'no back button on home')
   assert.ok(nodes.some((n) => typeof n.props.className === 'string' && n.props.className.indexOf('dw-skel') === 0), 'skeleton rows while loading')
+  // Vertical centering of the search box: the column fills the viewport and
+  // two auto margins split the free space 50/50 above the box and above the
+  // bottom-pinned recent list; long content collapses them back to flow.
+  assert.match(clientSrc, /\.dw-home-col \{[^}]*flex:1 1 auto/, 'home column fills the remaining viewport height')
+  assert.match(clientSrc, /\.dw-home-col > \.dw-fetch-wrap \{[^}]*margin:auto 0 0/, 'search box centered in the space above the list')
+  assert.match(clientSrc, /\.dw-home-col > \.dw-sec-label \{[^}]*margin-top:auto/, 'recent label pins the list to the bottom')
+  assert.ok(nodes.some((n) => n.props.className === 'dw-list dw-list-skel'), 'skeleton list carries the bottom-pin class')
   assert.ok(!nodes.some((n) => n.props.className === 'dw-foot'), 'footer not on main screen')
   assert.ok(!nodes.some((n) => n.type === 'img' && String(n.props.src).includes('wzvx.png')), 'no avatar on main screen')
 })

@@ -121,10 +121,13 @@
         .dw-foot-credit { display:inline-flex; align-items:center; gap:6px; }
         .dw-foot-avatar { width:16px; height:16px; border-radius:50%; vertical-align:middle; }
         .dw-italic { font-style:italic; }
-        .dw-home-col { align-self:center; width:100%; max-width:770px; box-sizing:border-box; display:flex; flex-direction:column; margin-top:auto; }
-        .dw-home-col > .dw-fetch-wrap { align-self:stretch; max-width:none; margin:0; }
+        .dw-home-col { align-self:center; width:100%; max-width:770px; box-sizing:border-box; display:flex; flex-direction:column; flex:1 1 auto; min-height:0; }
+        .dw-home-col > .dw-fetch-wrap { align-self:stretch; max-width:none; margin:auto 0 0; }
+        .dw-home-col > .dw-sec-label { margin-top:auto; padding-top:16px; }
+        .dw-home-col > .dw-qa { margin-top:auto; }
+        .dw-home-col > .dw-list-skel { margin-top:auto; }
         .dw-home-col .dw-list { margin-bottom:0; }
-        .dw-home-col .dw-empty { margin:26px 0 44px; }
+        .dw-home-col .dw-empty { margin:auto 0 44px; }
         .dw-row-focus { background:color-mix(in srgb,var(--dsw-alias-brand-primary,#315cfa) 6%,transparent); }
         .dw-brief { margin-top:4px; }
         .dw-brief-head { display:flex; align-items:center; gap:8px; font-size:11.5px; font-weight:600; letter-spacing:.3px; color:var(--dsw-alias-label-secondary,#71717c); }
@@ -972,7 +975,7 @@ function PanelFooter({ t }) {
                   repos !== null && repos.length === 0
                     ? h('div', { className: 'dw-empty', key: 'empty' }, h(DeepWikiIcon), h('div', null, t('table.empty')))
                     : repos === null
-                      ? h('div', { className: 'dw-list', key: 'list' }, [0, 1, 2].map(skelRow))
+                      ? h('div', { className: 'dw-list dw-list-skel', key: 'list' }, [0, 1, 2].map(skelRow))
                       : [
                         h('div', { className: 'dw-sec-label', key: 'label' }, t('recent'),
                           repos.length > 3 ? h('button', { className: 'dw-link', onClick: () => setView('all') }, t('history.more', { n: repos.length })) : null),

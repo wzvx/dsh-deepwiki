@@ -71,6 +71,10 @@ test('listRepos: fresh/expired/corrupt rows, tmp + files + dot-dirs skipped', as
   assert.equal(byRepo['acme/widgets'].ageDays, 2);
   assert.equal(byRepo['acme/widgets'].pageCount, 3);
   assert.equal(byRepo['acme/widgets'].totalChars, 1234);
+  // Regression: listRepos once called walkDir(dir) with no maxEntries, so the
+  // loop guard `seen < undefined` was false at once and every row showed 0 B.
+  assert.ok(byRepo['acme/widgets'].bytes > 0, 'row bytes must be the real dir size, never 0');
+  assert.equal(byRepo['acme/widgets'].bytes, await dirBytes(path.join(root, 'acme__widgets')));
   assert.equal(byRepo['old/repo'].fresh, false, '10d old with ttl 7 must be stale');
   for (const r of [byRepo['bad/index'], byRepo['ghost/repo']]) {
     assert.equal(r.corrupt, true);

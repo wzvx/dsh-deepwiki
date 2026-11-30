@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- 面板修复：仓库行与顶栏的体积显示「0 B」——`lib/manage.js` 的 `listRepos` 调用 `walkDir(dir)` 时漏传 `maxEntries`，循环守卫 `seen < undefined` 首次即为假，目录遍历从未执行、体积恒为 0；现在 `walkDir` 带默认上限 50000，`listRepos` 改走 `dirBytes(dir)`，`manage.test.js` 补「bytes > 0 且等于 dirBytes」回归断言
+- 面板修复：首页搜索框恢复上下居中——0.3.0 中栏重构把 `.dw-home-col` 钉在底部（`margin-top:auto`），丢失了 0.2.0「搜索框随剩余视口垂直居中」的行为；现在中栏 `flex:1` 撑满剩余高度，抓取框与「最近使用」标签各持一个 auto 上边距，把空白五五分配（框居中于列表上方空白区），提问串、骨架屏、空态同样兜底；内容变长时 auto 边距自动塌回常规排布；`client.test.js` 补 CSS 规则与骨架屏类名断言
+
 ## 0.3.0 - 2026-11-24
 
 三期：统一搜索框 + 整页速览（面板体验三条反馈落地）；后续三轮反馈（速览内容清洗、中文翻译与 Markdown 渲染、速览去弹窗改整页全展开）同版本一并落地。
