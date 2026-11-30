@@ -126,7 +126,7 @@
         .dw-home-col .dw-list { margin-bottom:0; }
         .dw-home-col .dw-empty { margin:26px 0 44px; }
         .dw-row-focus { background:color-mix(in srgb,var(--dsw-alias-brand-primary,#315cfa) 6%,transparent); }
-        .dw-brief { margin-top:16px; border:1px solid var(--dsw-alias-border-l2,#ececf2); border-radius:12px; padding:12px 14px 10px; background:color-mix(in srgb,var(--dsw-alias-bg-layer-1,#fafafc) 60%,transparent); }
+        .dw-brief { margin-top:4px; }
         .dw-brief-head { display:flex; align-items:center; gap:8px; font-size:11.5px; font-weight:600; letter-spacing:.3px; color:var(--dsw-alias-label-secondary,#71717c); }
         .dw-brief-repo { font:600 12px/1.5 ui-monospace,SFMono-Regular,Consolas,monospace; color:var(--dsw-alias-label-primary,#20202a); min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
         .dw-brief-exit { flex:none; margin-left:auto; }
@@ -140,10 +140,7 @@
         .dw-brief-body { overflow-wrap:anywhere; font-size:12px; line-height:1.7; color:var(--dsw-alias-label-secondary,#4a4a55); margin:2px 0 8px; max-height:260px; overflow:auto; }
         .dw-brief-src { margin:0 0 4px; font-size:10.5px; color:var(--dsw-alias-label-caption,#8b8b97); }
         .dw-brief-loading { display:flex; align-items:center; gap:8px; margin-top:16px; font-size:12px; color:var(--dsw-alias-label-tertiary,#9a9aa6); }
-        .dw-brief-modal { width:680px; }
-        .dw-brief-modal .dw-dhead h2 { display:flex; align-items:baseline; gap:8px; min-width:0; }
-        .dw-brief-modal .dw-brief { margin-top:0; border:none; padding:0 0 6px; background:none; }
-        .dw-brief-modal .dw-brief-loading { margin:4px 0 12px; }
+        .dw-brief-page { width:100%; box-sizing:border-box; }
         .dw-md { line-height:1.7; overflow-wrap:anywhere; }
         .dw-md-p { margin:4px 0; }
         .dw-md-h { margin:8px 0 3px; font-size:12.5px; font-weight:650; color:var(--dsw-alias-label-primary,#20202a); }
@@ -652,7 +649,7 @@ function PanelFooter({ t }) {
           return blocks
         }
 
-        // 7段式速览：后端 lib/brief.js 从缓存页摘录组装，这里只渲染（弹窗内）。
+        // 7段式速览：后端 lib/brief.js 从缓存页摘录组装，面板内整页渲染（无弹窗、无外框）。
         function BriefCard({ t, brief, onExit, compact, source, note }) {
           if (!brief) return null
           return h('div', { className: 'dw-brief' },
@@ -663,7 +660,7 @@ function PanelFooter({ t }) {
             note ? h('div', { className: 'dw-qa-note' }, note) : null,
             brief.conclusion ? h('div', { className: 'dw-brief-concl' }, mdInline(brief.conclusion, 'bc')) : null,
             source ? h('div', { className: 'dw-brief-src' }, t('brief.src.' + source)) : null,
-            (brief.sections || []).map((s) => h('details', { className: 'dw-brief-sec', key: 's' + s.n, defaultOpen: s.n <= 3 || undefined },
+            (brief.sections || []).map((s) => h('details', { className: 'dw-brief-sec', key: 's' + s.n, defaultOpen: true },
               h('summary', null,
                 h('span', { className: 'dw-brief-num' }, s.n + '/7'),
                 h('span', null, s.title),
@@ -747,7 +744,8 @@ function PanelFooter({ t }) {
               setInputs((p) => ({ ...p, repo: '' }))
               await loadAll()
               focusRepo(repo)
-              setBriefOpen(repo) // 抓取成功 → 弹窗直接呈现一句话结论 + 7 段速览
+              setBriefOpen(repo) // 抓取成功 → 面板整页呈现一句话结论 + 7 段速览（全部展开）
+              setView('brief')
               runBrief(repo)
             } catch (err) {
               setMsg({ kind: 'error', text: apiErrorText(err, t) })
@@ -771,9 +769,10 @@ function PanelFooter({ t }) {
           }
           const openBrief = (repo) => {
             setBriefOpen(repo)
+            setView('brief')
             if (!(brief && brief.repo === repo && (brief.data || brief.loading))) runBrief(repo)
           }
-          const closeBrief = () => setBriefOpen(null)
+          const closeBrief = () => { setBriefOpen(null); setView('home') }
 
           const focusRepo = (repo) => { setFocus(repo); setQa([]) }
           const leaveFocus = () => { setFocus(null); setQa([]) }
@@ -926,14 +925,21 @@ function PanelFooter({ t }) {
               h('h1', { className: 'dw-h1' }, t('title')),
               h('div', { className: 'dw-top-act' },
                 repos ? h('span', { className: 'dw-sum' }, t('table.count', { n: repos.length }) + (Number.isFinite(meta.totalBytes) ? ' \u00b7 ' + fmtBytes(meta.totalBytes) : '')) : null,
-                view === 'all'
-                  ? h('button', { className: 'dw-ico', title: t('back'), 'aria-label': t('back'), onClick: () => setView('home') }, h(BackIcon))
+                view !== 'home'
+                  ? h('button', { className: 'dw-ico', title: t('back'), 'aria-label': t('back'), onClick: () => (view === 'brief' ? closeBrief() : setView('home')) }, h(BackIcon))
                   : h('button', { className: 'dw-ico', title: t('history'), 'aria-label': t('history'), onClick: () => setView('all') }, h(ClockIcon)),
                 h('button', { className: 'dw-ico', title: t('table.reload'), 'aria-label': t('table.reload'), onClick: loadAll }, h(RefreshIcon)),
                 h('button', { className: 'dw-ico', title: t('settings'), 'aria-label': t('settings'), onClick: () => setSettingsOpen(true) }, h(GearIcon)))),
             h('div', { className: 'dw-sub' }, t('subtitle')),
             msg ? h('div', { className: 'dw-msg dw-msg-' + msg.kind }, msg.text) : null,
-            view === 'all'
+            view === 'brief'
+              ? h('div', { className: 'dw-brief-page', key: 'brief' },
+                  !brief || brief.repo !== briefOpen || brief.loading
+                    ? h('div', { className: 'dw-brief-loading' }, h('i', { className: 'dw-spin' }), h('span', null, t('brief.loading')))
+                    : brief.error
+                      ? h('div', { className: 'dw-msg dw-msg-error' }, brief.error)
+                      : h(BriefCard, { t, brief: brief.data.brief, source: brief.data.source, note: brief.data.note, onExit: closeBrief }))
+              : view === 'all'
               ? (repos !== null && repos.length === 0
                   ? h('div', { className: 'dw-empty' }, h(DeepWikiIcon), h('div', null, t('table.empty')))
                   : h('div', { className: 'dw-list' }, repos === null ? [0, 1, 2, 3, 4].map(skelRow) : repos.map(rowItem)))
@@ -983,17 +989,7 @@ function PanelFooter({ t }) {
             onCleanup: (kind) => setModal({ kind }),
           }) : null,
           rowModalProps ? h(Modal, rowModalProps) : null,
-          briefOpen ? h('div', { className: 'dw-modal-mask', key: 'bmask', onMouseDown: closeBrief },
-            h('div', { className: 'dw-modal dw-brief-modal', onMouseDown: (e) => e.stopPropagation() },
-              h('div', { className: 'dw-dhead' },
-                h('h2', null, t('brief.title'), h('span', { className: 'dw-brief-repo', title: briefOpen }, briefOpen)),
-                h('button', { className: 'dw-ico', onClick: closeBrief, title: t('settings.close'), 'aria-label': t('settings.close') }, h(XIcon))),
-              h('div', { className: 'dw-dbody' },
-                !brief || brief.repo !== briefOpen || brief.loading
-                  ? h('div', { className: 'dw-brief-loading' }, h('i', { className: 'dw-spin' }), h('span', null, t('brief.loading')))
-                  : brief.error
-                    ? h('div', { className: 'dw-msg dw-msg-error' }, brief.error)
-                    : h(BriefCard, { t, brief: brief.data.brief, source: brief.data.source, note: brief.data.note, compact: true })))) : null,
+
         )
         }
 
