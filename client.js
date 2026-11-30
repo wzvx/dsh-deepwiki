@@ -132,12 +132,10 @@
         .dw-brief-exit { flex:none; margin-left:auto; }
         .dw-brief-concl { margin:10px 0 2px; font-size:13px; line-height:1.65; font-weight:550; color:var(--dsw-alias-label-primary,#20202a); }
         .dw-brief-sec { border-top:1px solid var(--dsw-alias-border-l2,#ececf2); margin-top:8px; padding-top:2px; }
-        .dw-brief-sec summary { display:flex; align-items:baseline; gap:7px; cursor:pointer; list-style:none; font-size:12px; font-weight:600; color:var(--dsw-alias-label-secondary,#4a4a55); padding:5px 0; }
-        .dw-brief-sec summary::-webkit-details-marker { display:none; }
-        .dw-brief-sec summary:hover { color:var(--dsw-alias-brand-primary,#315cfa); }
+        .dw-brief-sum { display:flex; align-items:baseline; gap:7px; font-size:12px; font-weight:600; color:var(--dsw-alias-label-secondary,#4a4a55); padding:5px 0; }
         .dw-brief-num { flex:none; font-size:10.5px; color:var(--dsw-alias-label-dimmed,#b0b0ba); font-variant-numeric:tabular-nums; }
         .dw-brief-pages { margin-left:auto; flex:none; font-size:10.5px; color:var(--dsw-alias-label-caption,#8b8b97); }
-        .dw-brief-body { overflow-wrap:anywhere; font-size:12px; line-height:1.7; color:var(--dsw-alias-label-secondary,#4a4a55); margin:2px 0 8px; max-height:260px; overflow:auto; }
+        .dw-brief-body { overflow-wrap:anywhere; font-size:12px; line-height:1.7; color:var(--dsw-alias-label-secondary,#4a4a55); margin:2px 0 8px; }
         .dw-brief-src { margin:0 0 4px; font-size:10.5px; color:var(--dsw-alias-label-caption,#8b8b97); }
         .dw-brief-loading { display:flex; align-items:center; gap:8px; margin-top:16px; font-size:12px; color:var(--dsw-alias-label-tertiary,#9a9aa6); }
         .dw-brief-page { width:100%; box-sizing:border-box; }
@@ -663,12 +661,10 @@ function PanelFooter({ t }) {
             (brief.sections || []).map((s) => h(BriefSection, { key: 's' + s.n, t, s })))
         }
 
-        // 受控展开：宿主 React 不一定兑现 details 的 defaultOpen（实测反馈「默认展开没生效」），
-        // 改为 state 驱动 open 属性，onToggle 把 DOM 上的开合同步回 state。默认全展开。
+        // 速览段落只有全展开一种形态（用户反馈：去掉点击折叠）：静态标题行 + 正文，无 details/summary。
         function BriefSection({ t, s }) {
-          const [open, setOpen] = useState(true)
-          return h('details', { className: 'dw-brief-sec', open: open, onToggle: (ev) => setOpen(ev.target.open) },
-            h('summary', null,
+          return h('div', { className: 'dw-brief-sec' },
+            h('div', { className: 'dw-brief-sum' },
               h('span', { className: 'dw-brief-num' }, s.n + '/7'),
               h('span', null, s.title),
               s.pages && s.pages.length ? h('span', { className: 'dw-brief-pages' }, t('row.pages', { n: s.pages.length })) : null),
