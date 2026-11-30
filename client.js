@@ -334,7 +334,7 @@
           'err.internal': 'Plugin internal error: {msg}',
           'err.BAD_QUESTION': 'Question too short - add a few more words',
           'brief.title': 'Brief',
-          'brief.loading': 'Building the brief (first pass asks upstream, ~1-2 min)...',
+          'brief.loading': 'Building the brief from cached pages...',
           'brief.exit': 'Switch repo',
           'brief.empty': 'Nothing to excerpt from this cache',
           'brief.src.cache': 'Source: cached Chinese brief',
@@ -369,15 +369,17 @@
         }
 
         function makeT(locale) {
-          const lang = activeLocale(locale).toLowerCase()
-          const enFirst = lang.indexOf('en') === 0
+          // Resolve the language on EVERY call (mirrors one-pack): the host can flip
+          // DSH language without re-running apply(), so a frozen t.lang would keep
+          // the panel — and the lang param sent to /brief — in the old language.
+          const isEn = () => activeLocale(locale).toLowerCase().indexOf('en') === 0
           const t = (key, params) => {
-            const raw = enFirst
+            const raw = isEn()
               ? (EN[key] !== undefined ? EN[key] : (ZH[key] !== undefined ? ZH[key] : key))
               : (ZH[key] !== undefined ? ZH[key] : (EN[key] !== undefined ? EN[key] : key))
             return interpolate(raw, params)
           }
-          t.lang = enFirst ? 'en' : 'zh'
+          Object.defineProperty(t, 'lang', { get: () => (isEn() ? 'en' : 'zh') })
           return t
         }
 

@@ -148,6 +148,50 @@ test('panel factory mounts: styles, dictionary, sidebar and main registrations',
   assert.equal(sidebar.spec.label(), zh.nav)
 })
 
+test('panel language follows the host locale live: one t instance flips en<->zh, no remount needed', () => {
+  const React = {
+    createElement: (type, props, ...kids) => ({ type, props: props || {}, kids: kids.flat(2) }),
+    Component: class { constructor(p) { this.props = p; this.state = {} } },
+    useState: (v) => [v, () => {}],
+    useEffect: () => {},
+    useCallback: (fn) => fn,
+  }
+  const nodes = []
+  React.createElement = (type, props, ...kids) => {
+    const n = { type, props: props || {}, kids: kids.flat(2) }
+    nodes.push(n)
+    if (typeof type === 'function' && type.prototype && typeof type.prototype.render === 'function') {
+      type.prototype.render.call({ props: n.props, state: {} })
+    } else if (typeof type === 'function' && type !== React.Component) {
+      type(n.props)
+    }
+    return n
+  }
+  let module = null
+  const sandbox = makeSandbox()
+  sandbox.window = { __ModuleLoader__: { load(spec) { module = spec.factory((q) => (q === 'react' ? React : null)) } } }
+  vm.createContext(sandbox)
+  vm.runInContext(clientSrc, sandbox)
+  let lang = 'en-US'
+  const slots = { register: (spec, icon) => ({ spec, icon }), inject: (_o, fn) => { slots.reg = fn() } }
+  module.apply({ locale: { getLocale: () => lang, register() {} }, slots, effect: (fn) => fn() })
+  const { zh, en } = dictPair()
+  const main = slots.reg // last inject = main slot
+  const t = main.spec.inject().t
+  assert.equal(t('subtitle'), en.subtitle, 'host English -> English strings')
+  assert.equal(t.lang, 'en', 'lang getter drives the /brief lang param')
+  lang = 'zh-CN'
+  assert.equal(t('subtitle'), zh.subtitle, 'same t instance switches to Chinese without re-running apply')
+  assert.equal(t.lang, 'zh')
+  lang = 'en'
+  assert.equal(t('subtitle'), en.subtitle, 'switching back works too')
+  // Panel chrome renders English when the host is English (placeholder + tooltips)
+  main.icon({ t })
+  assert.ok(nodes.some((n) => (n.kids || []).some((k) => k === en.subtitle)), 'English subtitle rendered')
+  assert.ok(!nodes.some((n) => (n.kids || []).some((k) => k === zh.subtitle)), 'no Chinese subtitle in EN mode')
+  assert.ok(nodes.some((n) => n.props.title === en['settings']), 'English settings tooltip')
+})
+
 test('apply survives host re-activation with services half-mounted (toggle off/on)', () => {
   const React = {
     createElement: (type, props, ...kids) => ({ type, props: props || {}, kids: kids.flat(2) }),

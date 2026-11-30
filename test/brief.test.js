@@ -7,7 +7,7 @@ import fs from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 
-import { buildBrief, proseParagraphs, SECTION_TITLES, parseZhBrief, buildZhPrompt, readZhBrief, writeZhBrief, BRIEF_ZH_FILE } from '../lib/brief.js'
+import { buildBrief, proseParagraphs, SECTION_TITLES, SECTION_TITLES_EN, parseZhBrief, buildZhPrompt, readZhBrief, writeZhBrief, BRIEF_ZH_FILE } from '../lib/brief.js'
 
 async function tempRoot(t) {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'dsh-brief-'))
@@ -93,6 +93,22 @@ test('buildBrief: exactly 7 sections, fixed titles, numbering', async (t) => {
   const brief = await buildBrief(index, root, {})
   assert.deepEqual(brief.sections.map((s) => s.n), [1, 2, 3, 4, 5, 6, 7])
   assert.deepEqual(brief.sections.map((s) => s.title), SECTION_TITLES)
+})
+
+test('buildBrief lang=en: English titles, excerpt labels and char hints; zh default untouched', async (t) => {
+  const { root, index } = await writeCache(t, 'satori/ky', allPages())
+  const brief = await buildBrief(index, root, { lang: 'en' })
+  assert.equal(brief.sections.length, 7)
+  assert.deepEqual(brief.sections.map((s) => s.title), SECTION_TITLES_EN)
+  const byN = Object.fromEntries(brief.sections.map((s) => [s.n, s]))
+  assert.ok(byN[2].body.startsWith('[Comparison and Design Philosophy] '), 'EN excerpt label uses ASCII brackets')
+  assert.ok(!JSON.stringify(brief).includes('\u3010'), 'no CJK brackets anywhere in the EN brief')
+  assert.ok(byN[4].body.startsWith('- Request Options (~'), 's4 EN line format')
+  assert.ok(byN[7].body.includes(' (~') && !byN[7].body.includes('\uff08'), 's7 EN char hint')
+  const empty = await buildBrief({ repo: 'a/b', fetchedAt: null, totalChars: 0, pages: [] }, root, { lang: 'en' })
+  assert.ok(empty.conclusion.includes('a/b') && !/[\u4e00-\u9fff]/.test(empty.conclusion), 'EN fallback conclusion has no Chinese')
+  const zh = await buildBrief(index, root, {})
+  assert.equal(zh.sections[0].title, SECTION_TITLES[0], 'default lang stays zh')
 })
 
 test('buildBrief: sections pick pages by title; no page claimed twice', async (t) => {

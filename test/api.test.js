@@ -266,14 +266,15 @@ test('POST /brief lang=en → wrapped local result via buildBrief(index, cacheRo
       ? { repo, pages: [{ n: 1, title: 'Overview', file: 'pages/01-overview.md', chars: 5 }], fetchedAt: '2026-01-18T00:00:00.000Z' }
       : null,
     buildBrief: async (index, root, opts) => {
-      seen.push({ repo: index.repo, root, now: opts.now() })
+      seen.push({ repo: index.repo, root, now: opts.now(), lang: opts.lang })
       return { repo: index.repo, conclusion: 'c', sections: [] }
     },
   })
   const ok = await call(deps, fakeReq({ method: 'POST', url: '/deepwiki/api/brief', body: { repo: 'acme/widgets', lang: 'en' } }))
   assert.equal(ok.statusCode, 200)
   assert.deepEqual(ok.json().result, { kind: 'local', source: 'local', note: null, brief: { repo: 'acme/widgets', conclusion: 'c', sections: [] } })
-  assert.deepEqual(seen, [{ repo: 'acme/widgets', root: 'C:\\tmp\\cache', now: Date.parse('2026-01-20T00:00:00.000Z') }])
+  assert.deepEqual(seen, [{ repo: 'acme/widgets', root: 'C:\\tmp\\cache', now: Date.parse('2026-01-20T00:00:00.000Z'), lang: 'en' }])
+  assert.equal(seen[0].lang, 'en', 'panel EN language must reach buildBrief so scaffolding is English')
   assert.equal(deps._locks.size, 0, 'brief is read-only: never takes the fetch mutex')
 
   const miss = await call(deps, fakeReq({ method: 'POST', url: '/deepwiki/api/brief', body: { repo: 'other/x' } }))
