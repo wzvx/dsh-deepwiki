@@ -548,6 +548,13 @@ function PanelFooter({ t }) {
               h('a', { href: REPO_URL, target: '_blank', rel: 'noreferrer' }, AUTHOR_NAME)))
         }
 
+        // 服务端进程可能还在跑旧版 lib/api.js（Node 模块缓存钉住，重启应用才换新）：
+        // 旧 /brief 直接返回 brief 本体，新的是 {kind, source, note, brief}。统一成后者。
+        function normalizeBriefData(data) {
+          if (data && typeof data === 'object' && 'brief' in data && 'source' in data) return data
+          return { kind: 'local', source: 'local', note: null, brief: data ?? null }
+        }
+
         function BookIcon() {
           return h('svg', { viewBox: '0 0 16 16', fill: 'none', stroke: 'currentColor', 'stroke-width': 1.5, 'stroke-linecap': 'round', 'stroke-linejoin': 'round', 'aria-hidden': true },
             h('path', { d: 'M8 3.8C6.9 3.1 5.6 2.8 3.3 2.8v9.7c2.3 0 3.6.3 4.7 1 1.1-.7 2.4-1 4.7-1V2.8c-2.4 0-3.6.3-4.7 1z' }),
@@ -757,7 +764,7 @@ function PanelFooter({ t }) {
                 body: { repo, lang: t.lang || 'zh', force: !!force },
                 timeoutMs: (Number(meta.askTimeoutMs) || 90000) + 25000,
               })
-              setBrief({ repo, data })
+              setBrief({ repo, data: normalizeBriefData(data) })
             } catch (err) {
               setBrief({ repo, error: apiErrorText(err, t) })
             }
@@ -1061,7 +1068,7 @@ function PanelFooter({ t }) {
           inject: ['slots', 'locale'],
           dictionaries: { zh: ZH, en: EN },
           __components: { SettingsModal: SettingsModal, PanelFooter: PanelFooter, BriefCard: BriefCard },
-          __internals: { parseRepo: parseRepo, mdBlocks: mdBlocks, mdInline: mdInline },
+          __internals: { parseRepo: parseRepo, mdBlocks: mdBlocks, mdInline: mdInline, normalizeBriefData: normalizeBriefData },
           apply(ctx) {
             // Re-activation (plugin toggle) can hand us a ctx whose services
             // are not mounted yet: ctx.effect may be absent and reading

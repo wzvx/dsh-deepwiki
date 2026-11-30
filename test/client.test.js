@@ -280,6 +280,19 @@ test('parseRepo strips all whitespace before owner/repo matching (search box, on
   assert.equal(parseRepo(null), null)
 })
 
+test('normalizeBriefData wraps a pre-wrap server payload so the brief modal never renders empty', () => {
+  const { React } = collectReact()
+  const module = bootModule(React)
+  const { normalizeBriefData } = module.__internals
+  const legacy = { repo: 'acme/widgets', conclusion: 'C', sections: [{ n: 1, title: 'S', body: 'B', pages: [] }] }
+  const wrapped = normalizeBriefData(legacy)
+  assert.equal(wrapped.source, 'local')
+  assert.equal(wrapped.brief, legacy, 'legacy brief body carried through unchanged')
+  const modern = { kind: 'zh', source: 'cache', note: null, brief: { repo: 'a/b' } }
+  assert.equal(normalizeBriefData(modern), modern, 'already-wrapped payload passes through')
+  assert.equal(normalizeBriefData(null).brief, null)
+})
+
 test('BriefCard renders conclusion, 7-section bodies and the empty fallback', () => {
   const { React, nodes } = collectReact()
   const module = bootModule(React)
