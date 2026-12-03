@@ -162,7 +162,8 @@ test('GET config 反映当前生效配置（parseNum 之后的值）', async () 
 })
 
 
-// ==== 0.6.0 接线：ctx.llm 翻译链路（真 index.js + 真 lib/*，只有模型是假的） ====
+// ==== 0.7.0 接线：ctx.llm 提炼链路（真 index.js + 真 lib/*，只有模型是假的） ====
+const SEVEN = (n) => '## ' + n + '. 小节' + n + String.fromCharCode(10) + '这是第 ' + n + ' 段的中文提炼内容。'
 
 const WIKI_PAGES = {
   'pages/01-overview.md': [
@@ -232,59 +233,96 @@ function llmStub(state) {
   }
 }
 
-test('ctx.llm 接线：本地摘录经宿主模型译成中文并缓存，第二次只读缓存', async () => {
-  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'dw-tr-'))
+// 提炼管线的假模型：规划调用回 JSON 计划，成文调用回七段 markdown（真 index.js + 真 lib/*）。
+function synthStub(state) {
+  const reply = (req) => {
+    state.requests.push(req)
+    const c = req.messages[0].content
+    if (!Array.isArray(c) || !c.every((b) => b && b.type === 'text' && typeof b.text === 'string')) {
+      return (async function* () { yield { type: 'finish', reason: { kind: 'error', failure: { code: 'UNKNOWN', message: 'content must be blocks' } } }; })()
+    }
+    const text = c.map((b) => b.text).join('')
+    const isPlan = /"sections"\s*:\s*\[\s*\{\s*"n"/.test(text)
+    const out = isPlan
+      ? JSON.stringify({ sections: [1, 2, 3, 4, 5, 6].map((n) => ({ n, pages: [1, 2], terms: n === 3 ? ['install'] : [] })) })
+      : ['一句话：Ky 是构建在 fetch 之上的极简 HTTP 客户端。', '', '## 1. 一句话定位', '内容一。', '', '## 2. 核心理念', '内容二。', '', '## 3. 快速上手', '内容三。', '', '## 4. 核心概念', '内容四。', '', '## 5. 架构一览', '内容五。', '', '## 6. 边界与坑', '内容六。', '', '## 7. 阅读路径', '先看 Overview。'].join(String.fromCharCode(10))
+    return (async function* () {
+      yield { type: 'block-start', index: 0, blockType: 'text' }
+      yield { type: 'text-delta', index: 0, text: out }
+      yield { type: 'block-end', index: 0, block: {} }
+      yield { type: 'finish', reason: 'stop' }
+    })()
+  }
+  return {
+    listProviders: () => [{ id: 'deepseek', name: 'DeepSeek' }],
+    listModels: async (p) => (p === 'deepseek' ? [{ id: 'deepseek-chat', name: 'Chat' }, { id: 'deepseek-flash', name: 'Flash' }] : []),
+    stream: reply,
+    prepareCall: async (target, signal, configure) => {
+      state.prepareCalls.push({ target, signal })
+      const controls = configure({ temperature: 0.3, maxTokens: 128 }, { id: target.model, defaultMaxTokens: 8192 })
+      return { config: { provider: target.provider, model: target.model, ...controls }, stream: reply }
+    },
+  }
+}
+
+test('0.7 接线：本地摘录经宿主模型提炼成中文七段并缓存', async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'dw-ai-'))
   const repoDir = await seedCache(dir)
-  const state = { requests: [] }
-  const t = new Harness(dir, { llm: llmStub(state) })
-  await t.apply({
-    dataDir: dir, skillsDir: path.join(dir, 'skills'),
-    translateProvider: 'hosted', translateModel: 'auto', translateTimeoutMs: 30000,
-  })
+  const state = { requests: [], prepareCalls: [] }
+  const t = new Harness(dir, { llm: synthStub(state) })
+  await t.apply({ dataDir: dir, skillsDir: path.join(dir, 'skills'), aiProvider: 'ai', aiModel: 'auto', aiTimeoutMs: 30000 })
   const handler = t.handler()
 
   const cfgRes = makeRes()
   await handler(makeReq('GET', '/deepwiki/api/config'), cfgRes)
-  assert.equal(cfgRes.json().result.current.translateProvider, 'hosted', 'plugin config carries the translator setting')
+  assert.equal(cfgRes.json().result.current.aiProvider, 'ai', 'plugin config carries the processing mode')
 
   const probe = makeRes()
   await handler(makeReq('GET', '/deepwiki/api/llm-models'), probe)
   const p = probe.json().result
   assert.equal(p.llmReady, true)
-  assert.equal(p.models.length, 2)
-  assert.equal(p.deeplReady, false)
+  assert.deepEqual(p.ai, { provider: 'ai', model: 'auto', timeoutMs: 30000 })
+  assert.deepEqual(p.aiProviders, ['ai', 'deepl', 'off'])
 
   const first = makeRes()
   await handler(makeReq('POST', '/deepwiki/api/brief', { repo: 'acme/widgets', source: 'local' }), first)
   const r1 = first.json().result
   assert.equal(first.statusCode, 200)
-  assert.equal(r1.source, 'local-zh', 'hosted translator produced Chinese body text')
-  assert.equal(r1.provider, 'deepseek/deepseek-flash', 'auto choice prefers the small model')
-  assert.equal(r1.note, null)
-  assert.equal(r1.brief.conclusion, '中文段落1。')
-  assert.ok(!/[A-Za-z]{12,}/.test(Object.values(r1.brief.sections).map((s) => s.body || '').join(' ')), 'no English excerpt left in the card')
-  assert.equal(state.requests.length, 1, 'exactly one model call for the whole brief')
-  assert.equal(state.requests[0].provider, 'deepseek')
-  assert.equal(state.requests[0].purpose, 'deepwiki-brief-translation')
-  assert.equal(state.prepareCalls.length, 1, 'the host prepareCall seam is the entry point')
-  assert.equal(state.requests[0].maxTokens > 128, true, 'the brief budget replaces the adapter default')
-  assert.equal(Array.isArray(state.requests[0].messages[0].content), true, 'content blocks, never a bare string')
-  assert.equal(state.requests[0].messages[0].role, 'user')
-  assert.ok(state.requests[0].signal instanceof AbortSignal)
-  const cached = JSON.parse(await fs.readFile(path.join(repoDir, 'brief.local-zh.json'), 'utf8'))
+  assert.equal(r1.source, 'local-ai', 'the distilled card, not the raw excerpt')
+  assert.equal(r1.provider, 'deepseek/deepseek-flash', 'auto prefers the cheap model')
+  assert.equal(r1.note, null, 'all seven sections came out of the model: ' + JSON.stringify(r1.note))
+  assert.equal(r1.brief.conclusion, 'Ky 是构建在 fetch 之上的极简 HTTP 客户端。')
+  assert.equal(r1.brief.sections.length, 7)
+  assert.equal(r1.brief.sections.every((s) => s.body && !s.fromExcerpt), true, 'no section needed the excerpt fallback')
+  assert.ok(Array.isArray(r1.sources) && r1.sources.length >= 1, 'the card cites the pages it used')
+  assert.equal(state.requests.length, 2, 'plan + write, exactly two model calls')
+  assert.deepEqual(state.requests.map((r) => r.purpose), ['deepwiki-brief-plan', 'deepwiki-brief-write'], 'every host call is tagged for the panel log')
+  assert.equal(state.requests[0].maxTokens <= 2048, true, 'the plan call keeps a small budget')
+  assert.equal(state.requests[1].maxTokens > 128, true, 'the write call gets a real output budget')
+  assert.equal(state.prepareCalls.length, 2, 'prepareCall is the only entry point')
+  assert.ok(state.requests[1].signal instanceof AbortSignal)
+  assert.equal(Array.isArray(state.requests[1].messages[0].content), true, 'content blocks, never a bare string')
+  const cached = JSON.parse(await fs.readFile(path.join(repoDir, 'brief.local-ai.json'), 'utf8'))
   assert.equal(cached.fetchedAt, '2026-01-18T00:00:00.000Z')
-  assert.ok(cached.originals[0].startsWith('Ky is a tiny HTTP client'))
+  assert.equal(cached.lang, 'zh')
+  assert.equal(cached.provider, 'deepseek/deepseek-flash')
 
   const second = makeRes()
   await handler(makeReq('POST', '/deepwiki/api/brief', { repo: 'acme/widgets', source: 'local' }), second)
   const r2 = second.json().result
-  assert.equal(r2.source, 'local-cache')
-  assert.equal(r2.brief.conclusion, '中文段落1。')
-  assert.equal(state.requests.length, 1, 'the cache serves without waking the model')
-  await fs.rm(dir, { recursive: true, force: true })
-}) 
+  assert.equal(r2.source, 'local-ai-cache')
+  assert.equal(r2.brief.conclusion, r1.brief.conclusion, 'cache serves the same card')
+  assert.deepEqual(r2.sources, r1.sources, 'the citations survive the cache')
+  assert.equal(state.requests.length, 2, 'the cache never wakes the model')
 
-test('宿主没有 llm 服务时本地摘录照旧返回英文并说明原因', async () => {
+  const forced = makeRes()
+  await handler(makeReq('POST', '/deepwiki/api/brief', { repo: 'acme/widgets', source: 'local', force: true }), forced)
+  assert.equal(forced.json().result.source, 'local-ai')
+  assert.equal(state.requests.length, 4, 'force re-runs the whole pipeline')
+  await fs.rm(dir, { recursive: true, force: true })
+})
+
+test('宿主没有 llm 服务时本地摘录退回英文原文并说明原因', async () => {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'dw-tr-none-'))
   await seedCache(dir)
   const t = new Harness(dir) // ctx.get('llm') -> undefined
@@ -294,7 +332,7 @@ test('宿主没有 llm 服务时本地摘录照旧返回英文并说明原因', 
   const r = res.json().result
   assert.equal(res.statusCode, 200)
   assert.equal(r.source, 'local')
-  assert.equal(r.note, '宿主未提供模型服务（ctx.llm 不可用），已回退英文原文')
+  assert.equal(r.note, '宿主未提供模型服务（ctx.llm 不可用），已回退本地摘录')
   assert.ok(r.brief.conclusion.startsWith('Ky is a tiny HTTP client'), 'English excerpt intact')
   await fs.rm(dir, { recursive: true, force: true })
 })

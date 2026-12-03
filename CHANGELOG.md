@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.7.0 - 2026-12-03
+
+- **「本地摘录」从英文摘录升级为 AI 提炼**：中文界面下的本地摘录不再是「中文标题 + 英文段落」的剪贴板。新 `lib/synthesize.js` 把 deepwiki-brief 技能的方法论搬进插件——**看目录 → 检索 → 成文 → 补写 → 闸门**：第一次模型调用只喂目录（`n. 标题 [字符数]`），拿回「每段读哪几页、搜哪些词」的 JSON 检索计划；材料由插件本地从缓存页摘取；第二次调用按七段模板成文。全程不碰网络，模型只走宿主 `ctx.llm`（跟随 DSH 已配置的凭证与模型，界面语言是什么就写什么）。
+- 宿主调用层抽到 `lib/host-llm.js`（`runHostCall` / `outputBudget` / `listHostModels` / `pickAutoModel` / `collectStream`），`lib/translate.js` 改为共用同一层——0.6 的翻译行为、失败原因码与测试断言逐字不变。
+- 材料预算与出处：每节 ≤6000 字符、全篇 ≤40000，节内按术语命中排序；每段材料带 `【页 n · 标题】` 出处，代码块逐字取自缓存页且只在上手/概念/架构三节附带（`WANT_CODE`）。
+- 质量闸门（用户永远能看到内容，永不出错页）：成文格式崩 → 更硬指令重试一次；缺段 → 定向补写一次（≤4 段）；模型臆造代码块 → `unverifiedFences` 判定后整段作废并用摘录回填；第 7 段（阅读路径）与一句话结论本地兜底不花模型；`mergeWithExcerpt` 回填的段落标记 `fromExcerpt` 并在页顶提示「有 N 段没能提炼出来，已用原文摘录补齐」。
+- 新配置 `aiProvider`（`ai` 默认 / `deepl` 只翻译 / `off` 不加工）、`aiModel`（`auto` 或 `provider/model`）、`aiTimeoutMs`（默认 90000，5000–300000）。0.6 的 `translateProvider` 在**读取时**一次性迁移（`hosted→ai`、`deepl-free→deepl`、`auto→off`，`translateModel` 一并带过来），绝不写回 profile 配置——写配置会让宿主重启本插件。
+- 提炼结果缓存 `<cache>/<owner>__<repo>/brief.local-ai.json`，绑定 `index.fetchedAt` 与语言（重新抓取或切换界面语言即失效），缓存里存 `sources`/`provider`/计划指纹；`force` 跳过缓存重跑。`POST /brief` 的 `source` 新增 `local-ai`（已提炼）与 `local-ai-cache`（译文缓存沿用），成功响应带 `sources` 数组；失败回退时响应形状与 0.6 完全一致（不多塞 `sources: null`）。
+- `GET /deepwiki/api/llm-models` 增返回 `ai`（归一后的生效值）与 `aiProviders`；`POST /config` 接受并校验 `aiProvider` / `aiModel` / `aiTimeoutMs`（枚举与 `provider/model` 语法不过一律 400 `BAD_CONFIG`）。
+- 面板：⚙ 里「本地摘录中文翻译」区升级为「本地摘录加工」（处理方式下拉三选项 + 提炼模型下拉 + 超时），旧服务端（无 `aiProviders`）自动回落成 0.6 的翻译下拉；速览卡底部新增「依据：Overview、Getting Started…」出处行（`brief.sources`）；加载文案按处理方式分三态（提炼中 / 翻译中 / 摘录中）；`runBrief` 超时按模式算（`ai` 取 `3 × aiTimeoutMs` 封顶 240 秒——客户端先断也不要紧，服务端仍写缓存，再点一次就是秒开的缓存命中）。
+- `lib/brief.js` 抽出可复用件：`sectionTitles(lang)`、`parseBriefMarkdown(md, index, {lang, minHeads})`（多语言七段解析，补写场景放宽到 1 段）、`readLocalAi`/`writeLocalAi`/`localAiKey`，`SECTION_MATCHERS`/`firstCodeBlock`/`clamp`/`joinParas` 改为导出。
+- 测试：`test/synthesize.test.js`（新建 18 用例：配置归一与迁移、启发式计划、计划解析的脏数据过滤、节内排序与预算、材料包出处与代码保真、成文提示词双语契约、阅读路径兜底、臆造命令检测、管线的规划失败降级 / 格式重试 / 定向补写 / 代码闸门 / 宿主不可用早退）、`test/api.test.js` +10（提炼落盘与缓存、跨语言缓存不串、五种失败回退、新默认=提炼、0.6 配置迁移、`off` 保持旧形状、`deepl` 强制 DeepL、`mergeWithExcerpt`、`synthNote`、`config` 新键）、`test/client.test.js` 改写设置用例 +2、`test/panel.test.js` 端到端改成提炼链路（真 `index.js` + 真 `lib/*` + 假模型流，两次调用与 `prepareCall` 形状、落盘、二次读缓存、`force` 重跑）。`npm test` 259 用例全绿，全程离线。
+- 提醒：`lib/*.js` 被宿主主进程的 Node 模块缓存钉住，本版要**重启应用**才生效（只把插件关再开不够；`client.js` 每次挂载重新求值，会出现「前端新、后端旧」）。
 ## 0.6.1 - 2026-12-03
 
 - 修复「本地摘录中文翻译」在真机上必然失败：`lib/translate.js` 把 `messages[0].content` 写成字符串，而宿主适配器按内容块数组序列化（`packages/llm/llm-deepseek/src/serialize.ts` 里全是 `content.some/flatMap/filter`），字符串在适配器内抛 `TypeError`，被包成 `finish{kind:'error',failure:{code:'UNKNOWN'}}`，面板上只剩一句「模型返回错误，已回退英文原文」。现在统一发 `[{type:'text',text}]` 内容块（`buildHostMessages`）。

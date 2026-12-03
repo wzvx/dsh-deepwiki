@@ -1,6 +1,6 @@
 {
   "name": "dsh-deepwiki",
-  "version": "0.5.0",
+  "version": "0.7.0",
   "description": "DeepWiki repo documentation for DSH agents via MCP, with on-disk page cache, search, and a web panel for cached-repo management",
   "type": "module",
   "main": "index.js",

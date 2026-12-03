@@ -137,6 +137,7 @@
         .dw-brief-pages { margin-left:auto; flex:none; font-size:10.5px; color:var(--dsw-alias-label-caption,#8b8b97); }
         .dw-brief-body { overflow-wrap:anywhere; font-size:12px; line-height:1.7; color:var(--dsw-alias-label-secondary,#4a4a55); margin:2px 0 8px; }
         .dw-brief-src { margin:0 0 4px; font-size:10.5px; color:var(--dsw-alias-label-caption,#8b8b97); }
+        .dw-brief-pages { margin:-2px 0 8px; opacity:.8; }
         .dw-brief-loading { display:flex; align-items:center; gap:8px; margin-top:16px; font-size:12px; color:var(--dsw-alias-label-tertiary,#9a9aa6); }
         .dw-brief-page { width:100%; box-sizing:border-box; }
         .dw-seg { flex:none; display:inline-flex; align-items:center; gap:2px; padding:2px; border-radius:999px; background:var(--dsw-alias-bg-layer-2,#f2f2f6); }
@@ -228,21 +229,22 @@
           'config.ttl': '缓存有效期（天）',
           'config.pageMax': '单页最大字符',
           'config.ask': '官方问答超时（毫秒）',
-          'config.tr': '本地摘录中文翻译',
-          'config.trHow': '翻译方式',
-          'config.tr.auto': '不翻译（保持原文）',
-          'config.tr.hosted': '宿主模型',
-          'config.tr.deepl': 'DeepL 免费接口',
-          'config.trModel': '翻译模型',
+          'config.tr': '本地摘录加工',
+          'config.trHow': '处理方式',
+          'config.tr.ai': '宿主模型提炼（推荐）',
+          'config.tr.deepl': '只翻译（DeepL 免费接口）',
+          'config.tr.off': '不加工（原文摘录）',
+          'config.trModel': '提炼模型',
           'config.trModel.auto': '自动（优先小模型）',
           'config.trModel.tip': '下拉里是宿主已配置的模型；配置文件也能写 provider/model',
-          'config.trTimeout': '翻译超时（毫秒）',
-          'config.tr.none': '没检测到宿主模型：先在 DSH 里配好模型再选这项',
+          'config.trTimeout': '提炼超时（毫秒，单次模型调用）',
+          'config.tr.none': '没检测到宿主模型：先在 DSH 里配好模型，或改用其它处理方式',
           'config.tr.ok': '已检测到 {n} 个可用模型',
           'config.tr.deeplOn': '已读到 DEEPL_API_KEY',
           'config.tr.deeplOff': '未读到 DEEPL_API_KEY：在 DSH_HOME/.env 里加一行 DEEPL_API_KEY=xxx',
-          'config.tr.cache': '中文译文会缓存；重新抓取该仓库后自动失效',
-          'config.tr.enNote': '只在中文界面生效——英文界面下正文本来就是英文',
+          'config.tr.cache': '提炼结果会缓存；重新抓取该仓库后自动失效',
+          'config.tr.enNote': '「只翻译」只在中文界面有意义——英文界面下正文本来就是英文',
+          'config.tr.offNote': '只用已缓存页面摘录拼装，一次模型都不调',
           'config.save': '保存配置',
           'config.savedBanner': '已写入配置，插件即将重启生效',
           'config.hint': '取值范围：{r}；越界或非整数会被拒绝。dataDir 只读展示——挪动目录会让现有缓存失联。',
@@ -255,7 +257,7 @@
           'err.TOO_LARGE': '该仓库文档过大，已拒绝缓存',
           'err.BAD_MODE': '内部错误：清理模式不合法',
           'err.UPSTREAM': 'DeepWiki 上游暂时不可用，稍后再试',
-          'err.BAD_CONFIG': '配置项不合法：数字要在范围内，翻译模型写 provider/model',
+          'err.BAD_CONFIG': '配置项不合法：数字要在范围内，模型写 provider/model',
           'err.NO_FIELDS': '没有需要保存的改动',
           'err.bad-response': '插件返回了无法解析的响应',
           'err.internal': '插件内部错误：{msg}',
@@ -271,11 +273,15 @@
           'brief.mode.official': '官方问答',
           'brief.mode.local': '本地摘录',
           'brief.mode.tip.official': '由 DeepWiki 官方问答生成中文速览，首次约需 1–2 分钟，之后读缓存',
-          'brief.mode.tip.local': '只用已缓存页面摘录拼装；中文界面下按设置另发一次翻译',
+          'brief.mode.tip.local': '读已缓存页面 → 宿主模型提炼成七段速览（约需 20–60 秒），处理方式可在设置里改',
           'brief.loading.local': '正在从本地缓存摘录速览…',
           'brief.loading.localTr': '正在摘录并翻译成中文（约需十几秒）…',
+          'brief.loading.localAi': '正在摘录并提炼速览（看目录 → 检索 → 成文，约需 20–60 秒）…',
           'brief.src.local-zh': '来源：本地摘录（已译中）',
           'brief.src.local-cache': '来源：本地摘录（中文译文缓存）',
+          'brief.src.local-ai': '来源：本地摘录（AI 提炼）',
+          'brief.src.local-ai-cache': '来源：本地摘录（AI 提炼缓存）',
+          'brief.sources': '依据：{pages}',
           'ask.btn': '提问',
           'qa.placeholder': '向 {repo} 提问…（输入 owner/repo 可换仓库）',
           'qa.noRepo': '先抓取一个仓库（或点击下方列表中的仓库），再用这个框提问',
@@ -345,21 +351,22 @@
           'config.ttl': 'Cache TTL (days)',
           'config.pageMax': 'Max chars per page',
           'config.ask': 'Official ask timeout (ms)',
-          'config.tr': 'Chinese translation of the local excerpt',
-          'config.trHow': 'Translate with',
-          'config.tr.auto': 'No translation (keep English)',
-          'config.tr.hosted': 'Host model (ctx.llm)',
-          'config.tr.deepl': 'DeepL free API',
-          'config.trModel': 'Translation model',
+          'config.tr': 'Local excerpt processing',
+          'config.trHow': 'Process with',
+          'config.tr.ai': 'Host model synthesis (recommended)',
+          'config.tr.deepl': 'Translate only (DeepL free API)',
+          'config.tr.off': 'No processing (raw excerpt)',
+          'config.trModel': 'Synthesis model',
           'config.trModel.auto': 'Auto (prefer a small model)',
           'config.trModel.tip': 'Lists the models configured in DSH; provider/model also works in the config file',
-          'config.trTimeout': 'Translate timeout (ms)',
-          'config.tr.none': 'No host model detected - configure a model in DSH first',
+          'config.trTimeout': 'Synthesis timeout (ms, per model call)',
+          'config.tr.none': 'No host model detected - configure one in DSH, or pick another mode',
           'config.tr.ok': '{n} host models available',
           'config.tr.deeplOn': 'DEEPL_API_KEY found',
           'config.tr.deeplOff': 'No DEEPL_API_KEY - add DEEPL_API_KEY=xxx to DSH_HOME/.env',
-          'config.tr.cache': 'Translations are cached and expire once the wiki is refetched',
-          'config.tr.enNote': 'Applies to the Chinese UI only - the English UI keeps English text',
+          'config.tr.cache': 'Synthesis results are cached and expire once the wiki is refetched',
+          'config.tr.enNote': 'Translate-only matters for the Chinese UI - the English UI is already English',
+          'config.tr.offNote': 'Assembles the excerpt from cached pages only, no model calls',
           'config.save': 'Save settings',
           'config.savedBanner': 'Saved. The plugin will restart to apply it.',
           'config.hint': 'Ranges: {r}; non-integers or out-of-range values are rejected. dataDir is read-only - moving it orphans the cache.',
@@ -372,7 +379,7 @@
           'err.TOO_LARGE': 'Repo docs too large to cache',
           'err.BAD_MODE': 'Internal error: bad cleanup mode',
           'err.UPSTREAM': 'DeepWiki upstream unavailable, retry later',
-          'err.BAD_CONFIG': 'Invalid settings: numbers must be within range, translation model must be provider/model',
+          'err.BAD_CONFIG': 'Invalid settings: numbers must be within range, models must be provider/model',
           'err.NO_FIELDS': 'Nothing changed to save',
           'err.bad-response': 'Plugin returned an unparsable response',
           'err.internal': 'Plugin internal error: {msg}',
@@ -388,11 +395,15 @@
           'brief.mode.official': 'Official Q&A',
           'brief.mode.local': 'Local excerpt',
           'brief.mode.tip.official': 'Written by the official DeepWiki Q&A; the first run takes about 1-2 minutes, later ones read the cache',
-          'brief.mode.tip.local': 'Excerpted from the cached pages; translation adds one call when enabled in settings',
+          'brief.mode.tip.local': 'Reads the cached pages, then a host model distills the 7 sections (about 20-60s); processing mode is in settings',
           'brief.loading.local': 'Excerpting the brief from cached pages...',
           'brief.loading.localTr': 'Excerpting and translating to Chinese...',
+          'brief.loading.localAi': 'Excerpting and distilling the brief (outline - search - write, about 20-60s)...',
           'brief.src.local-zh': 'Source: local excerpt (translated)',
           'brief.src.local-cache': 'Source: local excerpt (cached translation)',
+          'brief.src.local-ai': 'Source: local excerpt (AI distilled)',
+          'brief.src.local-ai-cache': 'Source: local excerpt (cached AI distill)',
+          'brief.sources': 'Based on: {pages}',
           'ask.btn': 'Ask',
           'qa.placeholder': 'Ask {repo}... (type owner/repo to switch)',
           'qa.noRepo': 'Fetch a repo first (or click one below), then use this box to ask',
@@ -601,13 +612,19 @@ function PanelFooter({ t }) {
         // 旧 /brief 直接返回 brief 本体，新的是 {kind, source, note, brief}。统一成后者。
         function normalizeBriefData(data) {
           if (data && typeof data === 'object' && 'brief' in data && 'source' in data) return data
-          return { kind: 'local', source: 'local', note: null, provider: null, brief: data ?? null }
+          return { kind: 'local', source: 'local', note: null, provider: null, sources: null, brief: data ?? null }
         }
 
         // 速览来源偏好（0.5.0）：浏览器级默认值，只落 localStorage。不写 profile 配置——
         // lib/config-editor.js 改插件自身条目会让宿主重启本插件，为一个 UI 偏好太重。
         const BRIEF_SOURCE_KEY = 'dsh-deepwiki.briefSource'
         function normalizeBriefSource(v) { return v === 'local' || v === 'official' ? v : 'official' }
+        // 速览进行中的文案跟着「本地摘录的处理方式」走，别让用户对着转圈猜在等什么。
+        function briefLoadingKey(source, aiProvider) {
+          if (source !== 'local') return 'brief.loading'
+          const p = aiProvider || 'ai'
+          return (p === 'ai' || p === 'hosted') ? 'brief.loading.localAi' : (p === 'deepl' || p === 'deepl-free') ? 'brief.loading.localTr' : 'brief.loading.local'
+        }
         // 面板既跑在宿主 document 里，也在 vm 沙箱 realm 里被 eval：localStorage 可能压根
         // 没有、可能被隐私模式拒绝访问、可能超额。typeof 守卫 + try/catch 两层都要。
         function readBriefSource() {
@@ -730,7 +747,7 @@ function PanelFooter({ t }) {
         }
 
         // 7段式速览：后端 lib/brief.js 从缓存页摘录组装，面板内整页渲染（无弹窗、无外框）。
-        function BriefCard({ t, brief, onExit, compact, source, note, provider, mode, onMode }) {
+        function BriefCard({ t, brief, onExit, compact, source, note, provider, sources, mode, onMode }) {
           if (!brief) return null
           // en 面板没有可切换的东西（官方问答只产中文）→ 隐藏分段控件，别给假选项。
           const showSeg = Boolean(onMode) && t.lang !== 'en'
@@ -745,6 +762,9 @@ function PanelFooter({ t }) {
             note ? h('div', { className: 'dw-qa-note' }, note) : null,
             brief.conclusion ? h('div', { className: 'dw-brief-concl' }, mdInline(brief.conclusion, 'bc')) : null,
             source ? h('div', { className: 'dw-brief-src' }, t('brief.src.' + source) + (provider ? ' \u00b7 ' + provider : '')) : null,
+            (sources && sources.length)
+              ? h('div', { className: 'dw-brief-src dw-brief-pages' }, t('brief.sources', { pages: sources.map((s) => String((s && (s.title || s.n)) || '')).join(t.lang === 'en' ? ', ' : '、') }))
+              : null,
             (brief.sections || []).map((s) => h(BriefSection, { key: 's' + s.n, t, s })))
         }
 
@@ -763,7 +783,7 @@ function PanelFooter({ t }) {
           const [repos, setRepos] = useState(null)
           const [meta, setMeta] = useState({})
           const [config, setConfig] = useState(null)
-          const [inputs, setInputs] = useState({ repo: '', ttlDays: '', pageMaxChars: '', askTimeoutMs: '', translateProvider: '', translateModel: '', translateTimeoutMs: '' })
+          const [inputs, setInputs] = useState({ repo: '', ttlDays: '', pageMaxChars: '', askTimeoutMs: '', translateProvider: '', translateModel: '', translateTimeoutMs: '', aiProvider: '', aiModel: '', aiTimeoutMs: '' })
           const [busy, setBusy] = useState({})
           const [msg, setMsg] = useState(null)
           const [modal, setModal] = useState(null)
@@ -794,6 +814,9 @@ function PanelFooter({ t }) {
                 translateProvider: c.current.translateProvider || 'auto',
                 translateModel: c.current.translateModel || 'auto',
                 translateTimeoutMs: String(c.current.translateTimeoutMs || 60000),
+                aiProvider: c.current.aiProvider || 'ai',
+                aiModel: c.current.aiModel || 'auto',
+                aiTimeoutMs: String(c.current.aiTimeoutMs || 90000),
               }))
             } catch (err) {
               setMsg({ kind: 'error', text: apiErrorText(err, t) })
@@ -857,10 +880,17 @@ function PanelFooter({ t }) {
             try {
               const mode = normalizeBriefSource(source)
               const cfg = (config && config.current) || {}
-              // 超时跟着来源走：官方问答受 askTimeoutMs 约束，本地摘录现在可能含一次翻译
-              // （translateTimeoutMs）；两边都留出网络与渲染余量。
+              // 超时跟着来源走：官方问答受 askTimeoutMs 约束；本地摘录在 AI 提炼下最多四次
+              // 模型调用（规划/成文/重试/补写），按 aiTimeoutMs*3 估算并封顶 4 分钟——客户端
+              // 先断也没关系，服务端仍会写缓存，再点一次就是秒开的缓存命中。
+              const aiMode = cfg.aiProvider || 'ai'
+              const localTimeout = aiMode === 'ai'
+                ? Math.min(240000, (Number(cfg.aiTimeoutMs) || 90000) * 3 + 20000)
+                : aiMode === 'deepl'
+                  ? (Number(cfg.translateTimeoutMs) || 60000) + 20000
+                  : 20000
               const timeoutMs = mode === 'local'
-                ? (Number(cfg.translateTimeoutMs) || 60000) + 20000
+                ? localTimeout
                 : (Number(cfg.askTimeoutMs) || Number(meta.askTimeoutMs) || 90000) + 25000
               const data = await api('/brief', {
                 body: briefRequestBody(repo, t.lang, force, mode),
@@ -963,7 +993,7 @@ function PanelFooter({ t }) {
             if (!config) return
             const cur = config.current
             const patch = {}
-            for (const key of ['ttlDays', 'pageMaxChars', 'askTimeoutMs', 'translateTimeoutMs']) {
+            for (const key of ['ttlDays', 'pageMaxChars', 'askTimeoutMs', 'translateTimeoutMs', 'aiTimeoutMs']) {
               const raw = inputs[key]
               if (raw === '' || raw === undefined || raw === null) continue
               const v = Number(raw)
@@ -973,8 +1003,8 @@ function PanelFooter({ t }) {
               }
               patch[key] = v
             }
-            // 翻译方式/模型是字符串项：只比有没有改动
-            for (const key of ['translateProvider', 'translateModel']) {
+            // 处理方式/模型是字符串项：只比有没有改动
+            for (const key of ['translateProvider', 'translateModel', 'aiProvider', 'aiModel']) {
               const raw = inputs[key]
               if (raw === '' || raw === undefined || raw === null || raw === cur[key]) continue
               patch[key] = raw
@@ -1054,10 +1084,10 @@ function PanelFooter({ t }) {
             view === 'brief'
               ? h('div', { className: 'dw-brief-page', key: 'brief' },
                   !brief || brief.repo !== briefOpen || brief.loading
-                    ? h('div', { className: 'dw-brief-loading' }, h('i', { className: 'dw-spin' }), h('span', null, t(briefSource === 'local' ? ((trInfo && trInfo.current && trInfo.current.provider && trInfo.current.provider !== 'auto') ? 'brief.loading.localTr' : 'brief.loading.local') : 'brief.loading')))
+                    ? h('div', { className: 'dw-brief-loading' }, h('i', { className: 'dw-spin' }), h('span', null, t(briefLoadingKey(briefSource, ((config && config.current) || {}).aiProvider || ((trInfo && trInfo.ai) || {}).provider))))
                     : brief.error
                       ? h('div', { className: 'dw-msg dw-msg-error' }, brief.error)
-                      : h(BriefCard, { t, brief: brief.data.brief, source: brief.data.source, note: brief.data.note, provider: brief.data.provider, mode: briefSource, onMode: chooseBriefSource, onExit: closeBrief }))
+                      : h(BriefCard, { t, brief: brief.data.brief, source: brief.data.source, note: brief.data.note, provider: brief.data.provider, sources: brief.data.sources, mode: briefSource, onMode: chooseBriefSource, onExit: closeBrief }))
               : view === 'all'
               ? (repos !== null && repos.length === 0
                   ? h('div', { className: 'dw-empty' }, h(DeepWikiIcon), h('div', null, t('table.empty')))
@@ -1136,18 +1166,28 @@ function PanelFooter({ t }) {
               note ? h('div', { className: 'dw-snote' }, note) : null),
             h('select', { className: 'dw-sinput dw-ssel', value: inputs[key] == null ? '' : inputs[key], onChange: (e) => setInputs((p) => ({ ...p, [key]: e.target.value })) },
               options.map((o) => h('option', { key: o.value, value: o.value }, o.label))))
-          // 翻译方式的选项与状态提示全来自 /llm-models 的探测结果：探测不到就明说，别让用户空等
-          const trProviders = (tr && Array.isArray(tr.providers) && tr.providers.length) ? tr.providers : ['auto', 'hosted', 'deepl-free']
-          const trLabel = { auto: t('config.tr.auto'), hosted: t('config.tr.hosted'), 'deepl-free': t('config.tr.deepl') }
-          const trMode = inputs.translateProvider || 'auto'
-          const trNote = t.lang === 'en'
-            ? t('config.tr.enNote')
-            : trMode === 'hosted'
-              ? (tr && tr.llmReady ? t('config.tr.ok', { n: ((tr.models || []).length) }) : t('config.tr.none'))
-              : trMode === 'deepl-free'
-                ? (tr && tr.deeplReady ? t('config.tr.deeplOn') : t('config.tr.deeplOff'))
-                : t('config.tr.cache')
+          // 处理方式与模型选项来自 /llm-models 的探测结果；旧服务端没有 ai* 字段时退回
+          // 0.6 的 translate* 三选项——前端必须能在旧后端上工作（新旧不对称的常态）。
+          const legacyTr = !(tr && Array.isArray(tr.aiProviders))
+          const trProviders = legacyTr
+            ? ((tr && Array.isArray(tr.providers) && tr.providers.length) ? tr.providers : ['auto', 'hosted', 'deepl-free'])
+            : tr.aiProviders
+          const trKey = legacyTr ? 'translateProvider' : 'aiProvider'
+          const trLabel = legacyTr
+            ? { auto: t('config.tr.off'), hosted: t('config.tr.ai'), 'deepl-free': t('config.tr.deepl') }
+            : { ai: t('config.tr.ai'), deepl: t('config.tr.deepl'), off: t('config.tr.off') }
+          const trMode = inputs[trKey] || (legacyTr ? 'auto' : 'ai')
           const trModels = ((tr && tr.models) || []).filter((m) => m && m.provider && m.model)
+          const aiNote = (mode) => (mode === 'off' || mode === 'auto')
+            ? t('config.tr.offNote')
+            : (mode === 'deepl' || mode === 'deepl-free')
+              ? (t.lang === 'en' ? t('config.tr.enNote') : (tr && tr.deeplReady ? t('config.tr.deeplOn') : t('config.tr.deeplOff')))
+              : (tr && tr.llmReady ? t('config.tr.cache') : t('config.tr.none'))
+          const trNote = (legacyTr && t.lang === 'en' && trMode === 'auto') ? t('config.tr.enNote') : aiNote(trMode)
+          const modelKey = legacyTr ? 'translateModel' : 'aiModel'
+          const timeoutKey = (trMode === 'deepl' || trMode === 'deepl-free') ? 'translateTimeoutMs' : 'aiTimeoutMs'
+          const showModel = trMode === 'ai' || trMode === 'hosted'
+          const showTimeout = trMode !== 'off' && trMode !== 'auto'
           return h('div', { className: 'dw-modal-mask', onMouseDown: onClose },
             h('div', { className: 'dw-modal dw-modal-wide', onMouseDown: (e) => e.stopPropagation() },
               h('div', { className: 'dw-dhead' },
@@ -1159,9 +1199,9 @@ function PanelFooter({ t }) {
                 field('askTimeoutMs', t('config.ask')),
                 h('div', { className: 'dw-sep' }),
                 h('div', { className: 'dw-sec-title' }, t('config.tr')),
-                selectField('translateProvider', t('config.trHow'), trNote, trProviders.map((p) => ({ value: p, label: trLabel[p] || p }))),
-                trMode === 'hosted' ? selectField('translateModel', t('config.trModel'), t('config.trModel.tip'), [{ value: 'auto', label: t('config.trModel.auto') }].concat(trModels.map((m) => ({ value: m.provider + '/' + m.model, label: m.provider + '/' + m.modelName })))) : null,
-                field('translateTimeoutMs', t('config.trTimeout')),
+                selectField(trKey, t('config.trHow'), trNote, trProviders.map((p) => ({ value: p, label: trLabel[p] || p }))),
+                showModel ? selectField(modelKey, t('config.trModel'), tr && tr.llmReady ? t('config.tr.ok', { n: trModels.length }) : t('config.trModel.tip'), [{ value: 'auto', label: t('config.trModel.auto') }].concat(trModels.map((m) => ({ value: m.provider + '/' + m.model, label: m.provider + '/' + m.modelName })))) : null,
+                showTimeout ? field(timeoutKey, t('config.trTimeout')) : null,
                 h('div', { className: 'dw-dfoot' },
                   h('button', { className: 'dw-primary', disabled: !!busy.config || !config, onClick: saveConfig },
                     busy.config ? h('span', null, h('i', { className: 'dw-spin dw-spin-inv' }), t('config.save')) : t('config.save'))),
@@ -1206,7 +1246,7 @@ function PanelFooter({ t }) {
           inject: ['slots', 'locale'],
           dictionaries: { zh: ZH, en: EN },
           __components: { SettingsModal: SettingsModal, PanelFooter: PanelFooter, BriefCard: BriefCard },
-          __internals: { parseRepo: parseRepo, mdBlocks: mdBlocks, mdInline: mdInline, normalizeBriefData: normalizeBriefData, BRIEF_SOURCE_KEY: BRIEF_SOURCE_KEY, normalizeBriefSource: normalizeBriefSource, readBriefSource: readBriefSource, writeBriefSource: writeBriefSource, briefRequestBody: briefRequestBody },
+          __internals: { parseRepo: parseRepo, mdBlocks: mdBlocks, mdInline: mdInline, normalizeBriefData: normalizeBriefData, BRIEF_SOURCE_KEY: BRIEF_SOURCE_KEY, normalizeBriefSource: normalizeBriefSource, briefLoadingKey: briefLoadingKey, readBriefSource: readBriefSource, writeBriefSource: writeBriefSource, briefRequestBody: briefRequestBody },
           apply(ctx) {
             // Re-activation (plugin toggle) can hand us a ctx whose services
             // are not mounted yet: ctx.effect may be absent and reading

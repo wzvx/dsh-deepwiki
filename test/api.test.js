@@ -6,7 +6,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
-import { createHandler, ApiError, distinctiveTerm } from '../lib/api.js';
+import { createHandler, ApiError, distinctiveTerm, mergeWithExcerpt, synthNote } from '../lib/api.js';
 import { ManageError } from '../lib/manage.js';
 import { McpError } from '../lib/mcp.js';
 import fs from 'node:fs/promises';
@@ -50,7 +50,9 @@ function baseDeps(over = {}) {
     prefix: '/deepwiki/api',
     cacheRoot: 'C:\\tmp\\cache',
     version: '0.2.0-test',
-    getConfig: () => ({ ttlDays: 7, pageMaxChars: 18000, askTimeoutMs: 90000 }),
+    // aiProvider=off：0.5/0.6 那批「本地摘录=纯摘录 / 只翻译」的用例保持原形状；0.7 的提炼
+    // 用例显式覆盖 aiProvider（完全不带 ai/translate 键的配置才等于新默认 ai）。
+    getConfig: () => ({ ttlDays: 7, pageMaxChars: 18000, askTimeoutMs: 90000, aiProvider: 'off' }),
     defaults: { ttlDays: 7, pageMaxChars: 18000, askTimeoutMs: 90000 },
     ranges: { ttlDays: [1, 90], pageMaxChars: [1000, 60000], askTimeoutMs: [5000, 300000] },
     listRepos: async () => rows,
@@ -110,7 +112,7 @@ test('GET config → current + defaults + ranges + dataDir', async () => {
   const res = await call(baseDeps(), fakeReq({ url: '/deepwiki/api/config' }));
   const p = res.json();
   assert.equal(p.ok, true);
-  assert.deepEqual(p.result.current, { ttlDays: 7, pageMaxChars: 18000, askTimeoutMs: 90000 });
+  assert.deepEqual(p.result.current, { ttlDays: 7, pageMaxChars: 18000, askTimeoutMs: 90000, aiProvider: 'off' });
   assert.deepEqual(p.result.ranges, { ttlDays: [1, 90], pageMaxChars: [1000, 60000], askTimeoutMs: [5000, 300000] });
   assert.equal(p.result.dataDir, 'C:\\tmp\\cache');
 });
@@ -518,7 +520,7 @@ test('POST /brief source=local still needs the cache: unfetched repo is 404 NO_C
 
 const NL = String.fromCharCode(10);
 const FENCE = '```';
-const TR_CFG = (over = {}) => ({ ttlDays: 7, pageMaxChars: 18000, askTimeoutMs: 90000, translateProvider: 'hosted', translateModel: 'auto', translateTimeoutMs: 60000, ...over });
+const TR_CFG = (over = {}) => ({ ttlDays: 7, pageMaxChars: 18000, askTimeoutMs: 90000, aiProvider: 'deepl', translateProvider: 'hosted', translateModel: 'auto', translateTimeoutMs: 60000, ...over });
 const TR_INDEX = { repo: 'acme/widgets', fetchedAt: '2026-01-18T00:00:00.000Z', pages: [{ n: 1, title: 'Overview', file: 'pages/01.md', chars: 3 }], totalChars: 3 };
 const TR_EN_BODY = 'It wraps fetch.' + NL + NL + FENCE + 'js' + NL + "import ky from 'ky'" + NL + FENCE;
 const TR_ZH_BODY = '它封装了 fetch。' + NL + NL + FENCE + 'js' + NL + "import ky from 'ky'" + NL + FENCE;
@@ -545,7 +547,7 @@ test('local + hosted: excerpt translated once, cached, cache served, force re-tr
       if (noTranslate) throw new Error('cached translation must be reused');
       tr++;
       assert.deepEqual(opts.segments, ['Ky is a tiny HTTP client.', TR_EN_BODY]);
-      assert.equal(opts.provider, 'hosted');
+      assert.equal(opts.provider, 'deepl-free', 'the 0.7 panel option forces DeepL past the legacy enum');
       assert.equal(opts.model, 'auto');
       return { translated: ['Ky 是极简 HTTP 客户端。', TR_ZH_BODY], provider: 'deepseek/deepseek-flash', reason: null };
     },
@@ -741,13 +743,21 @@ test('GET llm-models flattens ctx.llm providers and reports the DeepL key', asyn
   ]);
   assert.equal(r.deeplReady, true);
   assert.deepEqual(r.providers, ['auto', 'hosted', 'deepl-free']);
+  assert.deepEqual(r.aiProviders, ['ai', 'deepl', 'off']);
+  assert.deepEqual(r.ai, { provider: 'deepl', model: 'auto', timeoutMs: 90000 });
   assert.deepEqual(r.current, { provider: 'hosted', model: 'auto', timeoutMs: 60000 });
 });
 
 test('GET llm-models degrades to an empty list when the host has no llm service', async () => {
   const res = await call(baseDeps(), fakeReq({ url: '/deepwiki/api/llm-models' }));
   assert.equal(res.statusCode, 200);
-  assert.deepEqual(res.json().result, { llmReady: false, models: [], deeplReady: false, providers: ['auto', 'hosted', 'deepl-free'], current: { provider: 'auto', model: 'auto', timeoutMs: 60000 } });
+  assert.deepEqual(res.json().result, {
+    llmReady: false, models: [], deeplReady: false,
+    providers: ['auto', 'hosted', 'deepl-free'],
+    current: { provider: 'auto', model: 'auto', timeoutMs: 60000 },
+    ai: { provider: 'off', model: 'auto', timeoutMs: 90000 },
+    aiProviders: ['ai', 'deepl', 'off'],
+  });
 
   const boom = baseDeps({ getLLM: async () => { throw new Error('service unavailable') }, readEnv: () => { throw new Error('env blocked') } });
   const r2 = (await call(boom, fakeReq({ url: '/deepwiki/api/llm-models' }))).json().result;
@@ -776,4 +786,228 @@ test('POST config accepts the translate keys and validates them', async () => {
     assert.deepEqual(deps._calls, [], 'nothing may be saved for a rejected config');
   }
 });
+
+// ==== 0.7.0: 本地摘录 = 看目录 → 检索 → 宿主模型提炼（aiProvider） ====
+
+const AI_INDEX = { repo: 'acme/widgets', fetchedAt: '2026-01-18T00:00:00.000Z', pages: [{ n: 1, title: 'Overview', file: 'pages/01.md', chars: 300 }], totalChars: 300 };
+const AI_CFG = (over = {}) => ({ ttlDays: 7, pageMaxChars: 18000, askTimeoutMs: 90000, aiProvider: 'ai', aiModel: 'auto', aiTimeoutMs: 90000, ...over });
+const aiExcerpt = () => ({
+  repo: 'acme/widgets',
+  conclusion: 'Ky is a tiny HTTP client.',
+  sections: [1, 2, 3, 4, 5, 6, 7].map((n) => ({ n, title: 's' + n, body: 'excerpt ' + n })),
+});
+const aiRun = (over = {}) => ({
+  ok: true,
+  provider: 'deepseek/deepseek-flash',
+  reason: null,
+  calls: 2,
+  stages: { plan: 'model', write: 'ok', patched: 0, drifted: [], filled: [], missing: [] },
+  plan: { heuristic: true, sections: [] },
+  sources: [{ n: 1, title: 'Overview' }],
+  brief: {
+    repo: 'acme/widgets',
+    conclusion: 'Ky 是给前端用的极简 HTTP 客户端。',
+    sections: [1, 2, 3, 4, 5, 7].map((n) => ({ n, title: 's' + n, body: 'AI ' + n })).concat([{ n: 6, title: 's6', body: null }]),
+  },
+  ...over,
+});
+
+test('local + ai: distilled brief is served with its sources, cached, and cache wins next time', async (t) => {
+  const root = await tempCacheDir(t);
+  let synths = 0;
+  const deps = baseDeps({
+    cacheRoot: root,
+    getConfig: () => AI_CFG(),
+    loadIndex: async () => AI_INDEX,
+    buildBrief: async () => aiExcerpt(),
+    getLLM: async () => ({ listModels: async () => [] }),
+    askQuestion: async () => { throw new Error('local must never hit the official Q&A') },
+    fetchImpl: async () => { throw new Error('synthesis must not touch the network') },
+    synthesizeBrief: async (opts) => {
+      synths++;
+      assert.equal(opts.lang, 'zh');
+      assert.equal(opts.timeoutMs, 90000);
+      assert.equal(typeof opts.getLLM, 'function');
+      return aiRun();
+    },
+  });
+  const first = (await call(deps, fakeReq({ method: 'POST', url: '/deepwiki/api/brief', body: { repo: 'acme/widgets', source: 'local' } }))).json().result;
+  assert.equal(first.source, 'local-ai');
+  assert.equal(first.provider, 'deepseek/deepseek-flash');
+  assert.deepEqual(first.sources, [{ n: 1, title: 'Overview' }]);
+  assert.equal(first.brief.conclusion, 'Ky 是给前端用的极简 HTTP 客户端。');
+  assert.equal(first.brief.sections.find((s) => s.n === 6).body, 'excerpt 6', 'a missing section is filled from the excerpt');
+  assert.equal(first.note, '有 1 段没能提炼出来，已用原文摘录补齐');
+  assert.equal(synths, 1);
+  const saved = JSON.parse(await fs.readFile(path.join(root, 'acme__widgets', 'brief.local-ai.json'), 'utf8'));
+  assert.equal(saved.fetchedAt, AI_INDEX.fetchedAt);
+  assert.equal(saved.lang, 'zh');
+  assert.equal(saved.provider, 'deepseek/deepseek-flash');
+  assert.deepEqual(saved.sources, [{ n: 1, title: 'Overview' }]);
+  const again = (await call(deps, fakeReq({ method: 'POST', url: '/deepwiki/api/brief', body: { repo: 'acme/widgets', source: 'local' } }))).json().result;
+  assert.equal(again.source, 'local-ai-cache');
+  assert.equal(again.provider, 'deepseek/deepseek-flash');
+  assert.equal(again.note, null, 'a cache hit is not a fallback');
+  assert.equal(synths, 1, 'the second read never calls a model');
+  const forced = (await call(deps, fakeReq({ method: 'POST', url: '/deepwiki/api/brief', body: { repo: 'acme/widgets', source: 'local', force: true } }))).json().result;
+  assert.equal(forced.source, 'local-ai');
+  assert.equal(synths, 2, 'force re-distills');
+  assert.equal(deps._locks.size, 0, 'synthesis stays read-only: no fetch mutex');
+});
+
+test('local + ai: a cache written for another language is not served', async (t) => {
+  const root = await tempCacheDir(t);
+  await fs.writeFile(path.join(root, 'acme__widgets', 'brief.local-ai.json'), JSON.stringify({
+    fetchedAt: AI_INDEX.fetchedAt, lang: 'en', provider: 'p/m', sources: [], key: null,
+    brief: { repo: 'acme/widgets', conclusion: 'english one', sections: [{ n: 1, title: 's1', body: 'en body' }] },
+  }), 'utf8');
+  let synths = 0;
+  const deps = baseDeps({
+    cacheRoot: root,
+    getConfig: () => AI_CFG(),
+    loadIndex: async () => AI_INDEX,
+    buildBrief: async () => aiExcerpt(),
+    synthesizeBrief: async () => { synths++; return aiRun(); },
+  });
+  const res = (await call(deps, fakeReq({ method: 'POST', url: '/deepwiki/api/brief', body: { repo: 'acme/widgets', source: 'local' } }))).json().result;
+  assert.equal(synths, 1, 'the zh panel must not read the en cache');
+  assert.equal(res.source, 'local-ai');
+});
+
+test('local + ai: synthesis failure still returns the excerpt with a note and caches nothing', async (t) => {
+  const root = await tempCacheDir(t);
+  const cases = [
+    ['llm-unavailable', '宿主未提供模型服务（ctx.llm 不可用），已回退本地摘录'],
+    ['format-invalid', '模型没有按 7 段格式输出，已回退本地摘录'],
+    ['no-material', '从缓存页面里摘不出可用资料，已回退本地摘录'],
+    ['stream-error UNKNOWN: flatMap is not a function', '模型返回错误（UNKNOWN: flatMap is not a function），已回退本地摘录'],
+    ['finish=error', '模型没有正常结束生成（error），已回退本地摘录'],
+  ];
+  for (const [reason, note] of cases) {
+    let synths = 0;
+    const deps = baseDeps({
+      cacheRoot: root,
+      getConfig: () => AI_CFG(),
+      loadIndex: async () => AI_INDEX,
+      buildBrief: async () => aiExcerpt(),
+      synthesizeBrief: async () => { synths++; return { ok: false, calls: 2, stages: {}, sources: [], provider: null, reason }; },
+    });
+    const res = (await call(deps, fakeReq({ method: 'POST', url: '/deepwiki/api/brief', body: { repo: 'acme/widgets', source: 'local' } }))).json().result;
+    assert.equal(res.source, 'local', reason + ' must fall back to the excerpt');
+    assert.equal(res.note, note);
+    assert.equal(res.provider, null);
+    assert.equal(res.brief.conclusion, 'Ky is a tiny HTTP client.');
+    assert.equal('sources' in res, false, 'the fallback payload keeps its 0.6 shape');
+    assert.equal(synths, 1);
+  }
+  const files = await fs.readdir(path.join(root, 'acme__widgets'));
+  assert.equal(files.includes('brief.local-ai.json'), false, 'a failed synthesis must not be cached');
+});
+
+test('the default config (no ai keys, no legacy keys) means AI synthesis, not the raw excerpt', async () => {
+  let synths = 0;
+  const deps = baseDeps({
+    getConfig: () => ({ ttlDays: 7, pageMaxChars: 18000, askTimeoutMs: 90000 }),
+    loadIndex: async () => AI_INDEX,
+    buildBrief: async () => aiExcerpt(),
+    synthesizeBrief: async () => { synths++; return aiRun({ brief: { repo: 'acme/widgets', conclusion: 'c', sections: [1, 2, 3, 4, 5, 6, 7].map((n) => ({ n, title: 's' + n, body: 'AI ' + n })) } }); },
+  });
+  const res = (await call(deps, fakeReq({ method: 'POST', url: '/deepwiki/api/brief', body: { repo: 'acme/widgets', source: 'local' } }))).json().result;
+  assert.equal(synths, 1);
+  assert.equal(res.source, 'local-ai');
+  assert.equal(res.note, null);
+});
+
+test('0.6 configs migrate: hosted becomes ai, deepl-free becomes deepl, auto becomes off', async () => {
+  const mk = (cfg, hits) => baseDeps({
+    getConfig: () => cfg,
+    loadIndex: async () => AI_INDEX,
+    buildBrief: async () => aiExcerpt(),
+    synthesizeBrief: async (opts) => { hits.synth.push(opts.model); return aiRun({ brief: { repo: 'acme/widgets', conclusion: 'c', sections: [1, 2, 3, 4, 5, 6, 7].map((n) => ({ n, title: 's' + n, body: 'AI ' + n })) }, provider: 'deepseek/deepseek-x' }); },
+    translateSegments: async (opts) => { hits.tr.push(opts.provider); return { translated: opts.segments.map((s) => '中' + s), provider: 'deepl-free', reason: null }; },
+  });
+  const hits = { synth: [], tr: [] };
+  const hosted = (await call(mk({ translateProvider: 'hosted', translateModel: 'deepseek/deepseek-x' }, hits), fakeReq({ method: 'POST', url: '/deepwiki/api/brief', body: { repo: 'acme/widgets', source: 'local' } }))).json().result;
+  assert.equal(hosted.source, 'local-ai', 'a 0.6 hosted translator upgrades to synthesis');
+  assert.deepEqual(hits.synth, ['deepseek/deepseek-x'], 'the configured model carries over');
+  const dl = (await call(mk({ translateProvider: 'deepl-free' }, hits), fakeReq({ method: 'POST', url: '/deepwiki/api/brief', body: { repo: 'acme/widgets', source: 'local' } }))).json().result;
+  assert.equal(dl.source, 'local-zh', 'a 0.6 DeepL user keeps translating');
+  assert.deepEqual(hits.tr, ['deepl-free']);
+  const off = (await call(mk({ translateProvider: 'auto' }, hits), fakeReq({ method: 'POST', url: '/deepwiki/api/brief', body: { repo: 'acme/widgets', source: 'local' } }))).json().result;
+  assert.equal(off.source, 'local', 'auto meant no processing in 0.6 and still means it');
+  assert.equal(hits.synth.length, 1, 'off must not call a model');
+});
+
+test('aiProvider=off never calls a model and keeps the 0.5.0 payload shape', async () => {
+  const deps = baseDeps({
+    getConfig: () => AI_CFG({ aiProvider: 'off' }),
+    loadIndex: async () => AI_INDEX,
+    buildBrief: async () => ({ repo: 'acme/widgets', conclusion: 'c', sections: [] }),
+    synthesizeBrief: async () => { throw new Error('off must not synthesize') },
+    translateSegments: async () => { throw new Error('off must not translate') },
+  });
+  const res = (await call(deps, fakeReq({ method: 'POST', url: '/deepwiki/api/brief', body: { repo: 'acme/widgets', source: 'local' } }))).json().result;
+  assert.deepEqual(res, { kind: 'local', source: 'local', note: null, provider: null, brief: { repo: 'acme/widgets', conclusion: 'c', sections: [] } });
+});
+
+test('aiProvider=deepl forces DeepL regardless of the legacy translateProvider enum', async () => {
+  const seen = [];
+  const deps = baseDeps({
+    getConfig: () => AI_CFG({ aiProvider: 'deepl', translateProvider: 'auto' }),
+    loadIndex: async () => AI_INDEX,
+    buildBrief: async () => trBrief(),
+    synthesizeBrief: async () => { throw new Error('deepl mode must not synthesize') },
+    translateSegments: async (opts) => { seen.push(opts.provider); return { translated: opts.segments.map((s) => '中' + s), provider: 'deepl-free', reason: null }; },
+  });
+  const res = (await call(deps, fakeReq({ method: 'POST', url: '/deepwiki/api/brief', body: { repo: 'acme/widgets', source: 'local' } }))).json().result;
+  assert.deepEqual(seen, ['deepl-free'], 'the panel option wins over the invisible legacy key');
+  assert.equal(res.source, 'local-zh');
+});
+
+test('synthNote explains every synthesis failure in user words', () => {
+  assert.equal(synthNote(null), null);
+  assert.equal(synthNote(''), null);
+  assert.equal(synthNote('format-invalid'), '模型没有按 7 段格式输出，已回退本地摘录');
+  assert.equal(synthNote('stream-aborted'), '提炼超时或被中断，已回退本地摘录');
+  assert.equal(synthNote('no-host-model'), '宿主没有已配置的模型，已回退本地摘录');
+  assert.equal(synthNote('model-unresolved: pi/none'), '设置里指定的模型在宿主不可用（pi/none），已回退本地摘录');
+  assert.equal(synthNote('something-new'), 'something-new，已回退本地摘录');
+  assert.ok(synthNote('stream-error ' + 'X'.repeat(200)).length < 140, 'the raw detail is truncated');
+});
+
+test('mergeWithExcerpt fills only what is missing and marks the borrowed sections', () => {
+  const brief = {
+    conclusion: '',
+    sections: [{ n: 1, body: 'AI 1' }, { n: 2, body: null }, { n: 3, body: '' }],
+  };
+  const filled = mergeWithExcerpt(brief, aiExcerpt());
+  assert.deepEqual(filled, [2, 3]);
+  assert.equal(brief.conclusion, 'Ky is a tiny HTTP client.');
+  assert.equal(brief.sections[0].body, 'AI 1');
+  assert.equal(brief.sections[1].body, 'excerpt 2');
+  assert.equal(brief.sections[1].fromExcerpt, true);
+  assert.deepEqual(mergeWithExcerpt(null, aiExcerpt()), []);
+  assert.deepEqual(mergeWithExcerpt({ conclusion: 'x', sections: [{ n: 1, body: 'y' }] }, null), []);
+});
+
+test('POST config accepts and validates the ai keys', async () => {
+  const ok = baseDeps();
+  const res = await call(ok, fakeReq({ method: 'POST', url: '/deepwiki/api/config', body: { aiProvider: 'ai', aiModel: 'deepseek/deepseek-chat', aiTimeoutMs: 120000 } }));
+  assert.equal(res.statusCode, 200);
+  assert.deepEqual(res.json().result.saved, { aiProvider: 'ai', aiModel: 'deepseek/deepseek-chat', aiTimeoutMs: 120000 });
+  for (const body of [
+    { aiProvider: 'openai' },
+    { aiModel: 'not a model' },
+    { aiModel: 42 },
+    { aiTimeoutMs: 1000 },
+    { aiTimeoutMs: 1.5 },
+  ]) {
+    const deps = baseDeps();
+    const bad = await call(deps, fakeReq({ method: 'POST', url: '/deepwiki/api/config', body }));
+    assert.equal(bad.statusCode, 400, JSON.stringify(body) + ' must be rejected');
+    assert.equal(bad.json().error.code, 'BAD_CONFIG');
+    assert.deepEqual(deps._calls, [], 'nothing may be saved for a rejected config');
+  }
+});
+
 

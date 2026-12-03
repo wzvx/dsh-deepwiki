@@ -21,6 +21,7 @@ import { syncSkill } from './lib/skill-install.js';
 import { createHandler, ApiError, normalizeTranslateConfig, sendJson } from './lib/api.js';
 import { makeEnvReader } from './lib/env.js';
 import { TRANSLATE_DEFAULTS, TRANSLATE_PROVIDERS } from './lib/translate.js';
+import { SYNTH_DEFAULTS, normalizeSynthConfig } from './lib/synthesize.js';
 
 // 'tools' only. Do NOT add 'log': no provider named 'log' exists in the host,
 // so declaring it parks activation in "pending (waiting for service: log)".
@@ -52,12 +53,16 @@ const CONFIG_DEFAULTS = {
   translateProvider: TRANSLATE_DEFAULTS.provider,
   translateModel: TRANSLATE_DEFAULTS.model,
   translateTimeoutMs: 60000,
+  aiProvider: SYNTH_DEFAULTS.provider,
+  aiModel: SYNTH_DEFAULTS.model,
+  aiTimeoutMs: SYNTH_DEFAULTS.timeoutMs,
 };
 const CONFIG_RANGES = {
   ttlDays: [1, 90],
   pageMaxChars: [1000, 60000],
   askTimeoutMs: [5000, 300000],
   translateTimeoutMs: [5000, 300000],
+  aiTimeoutMs: [5000, 300000],
 };
 
 function parseNum(value, def, lo, hi) {
@@ -100,6 +105,10 @@ export function apply(ctx, config = {}) {
   });
   // DeepL 密钥只在内存里读（进程环境 / .dsh/.env），绝不进 profile 配置、绝不回显。
   const readEnv = makeEnvReader();
+  // 0.7.0：本地摘录默认交给宿主模型提炼。0.6 的 translateProvider 迁移写在
+  // lib/synthesize.js 的 normalizeSynthConfig 里（服务端与面板共用一份判定，绝不写回
+  // profile 配置——saveConfig 会让宿主重启本插件，自动写回就是自我重启回路）。
+  const synth = normalizeSynthConfig(cfg);
 
   // Best-effort logging via the Cordis built-in logger (house pattern). The
   // real ctx Proxy throws on non-injected prop reads — even `ctx.logger?.`
@@ -185,6 +194,9 @@ export function apply(ctx, config = {}) {
       translateProvider: translate.provider,
       translateModel: translate.model,
       translateTimeoutMs: translate.timeoutMs,
+      aiProvider: synth.provider,
+      aiModel: synth.model,
+      aiTimeoutMs: synth.timeoutMs,
     }),
     // ctx.llm 是宿主模型适配注册表：惰性取，插件没配模型时返回 undefined，
     // 翻译路径自己回退英文原文（inject 里没有 'llm'，走 ctx.get 不必声明提供方）。
