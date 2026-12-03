@@ -7,6 +7,9 @@ import assert from 'node:assert/strict';
 import {
   SEG_MARK,
   TRANSLATE_PROVIDERS,
+  autoCandidates,
+  buildHostMessages,
+  translateTokenBudget,
   buildTranslatePrompt,
   codeBlocksPreserved,
   needsTranslation,
@@ -50,12 +53,26 @@ test('pickAutoModel: cheap model first, else list order, junk ignored', () => {
   assert.equal(pickAutoModel([{ id: 'no-provider' }, null]), null);
 });
 
+/** 宿主把 messages[].content 当内容块数组序列化（llm-deepseek/src/serialize.ts 用
+ *  content.some/flatMap/filter），字符串会在适配器里抛 TypeError 并被包成 finish error。
+ *  假 llm 必须一样严格，否则 0.6.0 那个 bug 在测试里是绿的。 */
+function hostContentText(req) {
+  const c = req && req.messages && req.messages[0] && req.messages[0].content;
+  if (!Array.isArray(c) || !c.every((b) => b && b.type === 'text' && typeof b.text === 'string')) return null;
+  return c.map((b) => b.text).join('');
+}
+
+function strictFinish() {
+  return { type: 'finish', reason: { kind: 'error', failure: { code: 'UNKNOWN', message: 'message.content.flatMap is not a function' } } };
+}
+
 function fakeLLM(chunks, seen) {
   return {
     listProviders: () => [{ id: 'deepseek', name: 'DeepSeek' }],
     listModels: async (p) => (p === 'deepseek' ? [{ id: 'deepseek-chat', name: 'Chat' }, { id: 'deepseek-flash', name: 'Flash' }] : []),
     stream(req) {
       seen.push(req);
+      if (hostContentText(req) === null) return (async function* () { yield strictFinish(); })();
       return (async function* () { for (const c of chunks) yield c; })();
     },
   };
@@ -90,7 +107,9 @@ test('hosted path: auto model picked, text-deltas joined, provider labelled', as
   assert.equal(seen[0].provider, 'deepseek');
   assert.equal(seen[0].model, 'deepseek-flash');
   assert.equal(seen[0].messages.length, 1);
-  assert.ok(seen[0].messages[0].content.includes(SEG_MARK), 'prompt carries the segment anchors');
+  assert.ok(hostContentText(seen[0]).includes(SEG_MARK), 'prompt carries the segment anchors');
+  assert.ok(seen[0].maxTokens >= 1024, 'budget must leave room for the whole brief');
+  assert.ok(seen[0].maxTokens <= 8192);
   assert.ok(seen[0].signal instanceof AbortSignal, 'abort signal passed to the host');
 });
 
@@ -117,13 +136,13 @@ test('hosted path: error/abort finish reasons surface as a reason', async () => 
     getLLM: () => fakeLLM([{ type: 'text-delta', index: 0, text: SEG_MARK + ' 1' + String.fromCharCode(10) + '甲' }, { type: 'finish', reason: { kind: 'error', failure: { message: 'rate limited', code: 'RATE_LIMIT' } } }], []),
   });
   assert.equal(r1.translated, null);
-  assert.equal(r1.reason, 'stream-error RATE_LIMIT');
+  assert.equal(r1.reason, 'stream-error RATE_LIMIT: rate limited', 'the host failure code must survive into the reason');
 
   const r2 = await translateSegments({
     segments: ['a'], provider: 'hosted',
     getLLM: () => fakeLLM([{ type: 'finish', reason: { kind: 'aborted', failure: { message: 'timeout' } } }], []),
   });
-  assert.equal(r2.reason, 'stream-aborted');
+  assert.equal(r2.reason, 'stream-aborted timeout');
 
   const r3 = await translateSegments({
     segments: ['a'], provider: 'hosted',
@@ -150,6 +169,68 @@ test('hosted path: resolveModel failure reported, not thrown', async () => {
     resolveModel: () => { throw new Error('unknown model'); },
   });
   assert.equal(r.reason, 'model-unresolved: unknown model');
+});
+
+test('hosted path: the shipped request shape satisfies the host serializer', async () => {
+  assert.deepEqual(buildHostMessages('hi'), [{ role: 'user', content: [{ type: 'text', text: 'hi' }] }]);
+  const seen = [];
+  const r = await translateSegments({ segments: ['甲原文'], provider: 'hosted', getLLM: () => fakeLLM(streamOf(['甲译文']), seen) });
+  assert.equal(r.reason, null, 'a string content would have come back as finish{kind:error}');
+  assert.equal(hostContentText(seen[0]).includes(SEG_MARK), true);
+});
+
+test('hosted path: token budget scales with the text, clamped to 1024–8192', () => {
+  assert.equal(translateTokenBudget(['x']), 1024, 'floor');
+  assert.equal(translateTokenBudget(['a'.repeat(2000)]), 2000);
+  assert.equal(translateTokenBudget(['y'.repeat(5000), 'z'.repeat(4000)]), 8192, 'ceiling');
+  assert.equal(translateTokenBudget(null), 1024);
+});
+
+test('hosted path: autoCandidates keeps the cheap pick first and caps the retry', () => {
+  assert.deepEqual(
+    autoCandidates([{ provider: 'a', id: 'big' }, { provider: 'b', id: 'tiny-flash' }]),
+    [{ provider: 'b', model: 'tiny-flash' }, { provider: 'a', model: 'big' }],
+  );
+  assert.equal(autoCandidates([{ provider: 'a', id: 'm1' }, { provider: 'b', id: 'm2' }, { provider: 'c', id: 'm3' }]).length, 2);
+  assert.deepEqual(autoCandidates([]), []);
+  assert.deepEqual(autoCandidates(null), []);
+});
+
+test('hosted path: a route that produced nothing falls back to the next candidate', async () => {
+  const seen = [];
+  const llm = {
+    listProviders: () => [{ id: 'p' }],
+    listModels: async () => [{ id: 'plain' }, { id: 'tiny-flash' }],
+    stream(req) {
+      seen.push(req.model);
+      if (req.model === 'tiny-flash') return (async function* () { yield strictFinish(); })();
+      return (async function* () { for (const c of streamOf(['甲', '乙'])) yield c; })();
+    },
+  };
+  const r = await translateSegments({ segments: ['a', 'b'], provider: 'hosted', getLLM: () => llm });
+  assert.equal(r.reason, null, 'the second route must save the translation');
+  assert.equal(r.provider, 'p/plain');
+  assert.deepEqual(seen, ['tiny-flash', 'plain'], 'cheap model first, then list order');
+});
+
+test('hosted path: prepareCall is preferred and its config carried into stream', async () => {
+  const seen = [];
+  const llm = fakeLLM(streamOf(['甲', '乙']), seen);
+  llm.prepareCall = async (target, signal, configure) => {
+    assert.equal(target.provider, 'pi');
+    assert.equal(target.model, 'gpt-4o-mini');
+    assert.ok(signal instanceof AbortSignal);
+    const controls = configure({ temperature: 0.2, maxTokens: 256 }, { id: target.model, defaultMaxTokens: 512 });
+    assert.equal(controls.maxTokens, 512, 'the model default clamps the budget');
+    return { config: { provider: target.provider, model: target.model, ...controls }, stream: (req) => { seen.push(req); return (async function* () { for (const c of streamOf(['甲', '乙'])) yield c; })(); } };
+  };
+  const r = await translateSegments({ segments: ['a', 'b'], provider: 'hosted', model: 'pi/gpt-4o-mini', getLLM: () => llm });
+  assert.equal(r.reason, null);
+  assert.deepEqual(r.translated, ['甲', '乙']);
+  assert.equal(seen.length, 1);
+  assert.equal(seen[0].temperature, 0.2, 'prepared config is carried through');
+  assert.equal(seen[0].maxTokens, 512);
+  assert.ok(Array.isArray(seen[0].messages[0].content));
 });
 
 test('deepl-free: key comes from readEnv only; request shape; failures', async () => {

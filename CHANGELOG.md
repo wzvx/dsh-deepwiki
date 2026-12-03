@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.6.1 - 2026-12-03
+
+- 修复「本地摘录中文翻译」在真机上必然失败：`lib/translate.js` 把 `messages[0].content` 写成字符串，而宿主适配器按内容块数组序列化（`packages/llm/llm-deepseek/src/serialize.ts` 里全是 `content.some/flatMap/filter`），字符串在适配器内抛 `TypeError`，被包成 `finish{kind:'error',failure:{code:'UNKNOWN'}}`，面板上只剩一句「模型返回错误，已回退英文原文」。现在统一发 `[{type:'text',text}]` 内容块（`buildHostMessages`）。
+- 改走宿主正规入口：宿主暴露 `prepareCall` 时先 `prepareCall({provider,model}, signal, configure)`，再 `prepared.stream({...prepared.config, messages, purpose, signal})`，由宿主校验路由并补 adapter 默认值；没有该入口时仍回落 `llm.stream`（`ctx.llm` 缺席的判定也放宽成「既没有 stream 也没有 prepareCall」）。
+- 输出预算不再写死 4096：`translateTokenBudget` 按原文总字符数取值并夹在 1024–8192，再与模型 `defaultMaxTokens` 取小值，避免七段长文被截断成「返回的分段数与原文不一致」。
+- `auto` 现在最多试两条候选路由（`MAX_HOST_ATTEMPTS = 2`）：第一条一个字都没吐出来就换下一条；已经吐过一半则不重跑，不做双倍延迟。
+- 失败提示带上技术原因：`finish{error|aborted}` 的 reason 由 `stream-error CODE` 扩成 `stream-error CODE: message`，`translateNote` 改表驱动并在中文说明后附括号原样给出（超 90 字截断），新增 `stream-failed` / `deepl-failed` 等键——截图即可定位，不用再猜。
+- 测试：假 `ctx.llm` 现在和宿主一样严格（字符串 content 直接返回 `finish{kind:'error'}`），端到端走 `prepareCall`；新增 6 用例（内容块形状、预算区间、候选顺序与上限、失败换路由、`prepareCall` 配置透传、回退文案带错误码）。`npm test` 229 用例全绿，全程离线。
+- 提醒：`lib/*.js` 被宿主主进程的 Node 模块缓存钉住，本修复要重启应用才生效（只把插件关再开不够；`client.js` 每次挂载重新求值，所以会出现「前端新、后端旧」）。
 ## 0.6.0 - 2026-12-03
 
 - 本地摘录跟随 DSH 界面语言：中文界面下「本地摘录」的正文不再只是中文标题 + 英文段落。新增 `translateProvider`（`auto` 不翻译（默认，保持 0.5.0 纯离线行为）/ `hosted` 宿主模型 / `deepl-free` DeepL 免费接口）、`translateModel`（`auto` 或 `provider/model`）、`translateTimeoutMs`（默认 60000，5000–300000）三项配置。摘录生成后把「一句话结论 + 各节正文」作为分段一次性送译，代码块、行内码、URL、路径、命令、标识符要求逐字保留，译文按段落就地回填。

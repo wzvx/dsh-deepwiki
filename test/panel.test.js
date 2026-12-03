@@ -199,22 +199,35 @@ async function seedCache(dir) {
   return repoDir
 }
 
+// 像宿主一样严格：content 必须是 [{type:'text',text}]，字符串换 finish{kind:'error',code:'UNKNOWN'}
+// （packages/llm/llm-deepseek/src/serialize.ts），并走 prepareCall 正规入口。
 function llmStub(state) {
+  state.prepareCalls = state.prepareCalls || []
+  const reply = (req) => {
+    state.requests.push(req)
+    const c = req.messages[0].content
+    if (!Array.isArray(c) || !c.every((b) => b && b.type === 'text' && typeof b.text === 'string')) {
+      return (async function* () { yield { type: 'finish', reason: { kind: 'error', failure: { code: 'UNKNOWN', message: 'message.content.flatMap is not a function' } } }; })()
+    }
+    const marks = c.map((b) => b.text).join('').match(/^:::DWSEG::: \d+$/gm) || []
+    return (async function* () {
+      yield { type: 'text-delta', index: 0, text: '这是译文：' }
+      for (let i = 0; i < marks.length; i += 1) {
+        yield { type: 'block-start', index: 0, blockType: 'text' }
+        yield { type: 'text-delta', index: 0, text: String.fromCharCode(10) + marks[i] + String.fromCharCode(10) + '中文段落' + (i + 1) + '。' + String.fromCharCode(10) }
+        yield { type: 'block-end', index: 0, block: {} }
+      }
+      yield { type: 'finish', reason: 'stop' }
+    })()
+  }
   return {
     listProviders: () => [{ id: 'deepseek', name: 'DeepSeek' }],
     listModels: async (p) => (p === 'deepseek' ? [{ id: 'deepseek-chat', name: 'Chat' }, { id: 'deepseek-flash', name: 'Flash' }] : []),
-    stream(req) {
-      state.requests.push(req)
-      const marks = String(req.messages[0].content).match(/^:::DWSEG::: \d+$/gm) || []
-      return (async function* () {
-        yield { type: 'text-delta', index: 0, text: '这是译文：' }
-        for (let i = 0; i < marks.length; i += 1) {
-          yield { type: 'block-start', index: 0, blockType: 'text' }
-          yield { type: 'text-delta', index: 0, text: String.fromCharCode(10) + marks[i] + String.fromCharCode(10) + '中文段落' + (i + 1) + '。' + String.fromCharCode(10) }
-          yield { type: 'block-end', index: 0, block: {} }
-        }
-        yield { type: 'finish', reason: 'stop' }
-      })()
+    stream: reply,
+    prepareCall: async (target, signal, configure) => {
+      state.prepareCalls.push({ target, signal })
+      const controls = configure({ temperature: 0.3, maxTokens: 128 }, { id: target.model, defaultMaxTokens: 8192 })
+      return { config: { provider: target.provider, model: target.model, ...controls }, stream: reply }
     },
   }
 }
@@ -253,6 +266,9 @@ test('ctx.llm 接线：本地摘录经宿主模型译成中文并缓存，第二
   assert.equal(state.requests.length, 1, 'exactly one model call for the whole brief')
   assert.equal(state.requests[0].provider, 'deepseek')
   assert.equal(state.requests[0].purpose, 'deepwiki-brief-translation')
+  assert.equal(state.prepareCalls.length, 1, 'the host prepareCall seam is the entry point')
+  assert.equal(state.requests[0].maxTokens > 128, true, 'the brief budget replaces the adapter default')
+  assert.equal(Array.isArray(state.requests[0].messages[0].content), true, 'content blocks, never a bare string')
   assert.equal(state.requests[0].messages[0].role, 'user')
   assert.ok(state.requests[0].signal instanceof AbortSignal)
   const cached = JSON.parse(await fs.readFile(path.join(repoDir, 'brief.local-zh.json'), 'utf8'))

@@ -639,6 +639,20 @@ test('local translation failures fall back to the English excerpt with an explan
   assert.equal(files.includes('brief.local-zh.json'), false, 'a failed translation must not be cached');
 });
 
+test('the fallback note carries the host failure code, so one screenshot is enough', async (t) => {
+  const root = await tempCacheDir(t);
+  const deps = baseDeps({
+    cacheRoot: root,
+    getConfig: () => TR_CFG(),
+    loadIndex: async () => TR_INDEX,
+    buildBrief: async () => trBrief(),
+    translateSegments: async () => ({ translated: null, provider: 'deepseek/deepseek-flash', reason: 'stream-error UNKNOWN: message.content.flatMap is not a function' }),
+  });
+  const res = (await call(deps, fakeReq({ method: 'POST', url: '/deepwiki/api/brief', body: { repo: 'acme/widgets', source: 'local' } }))).json().result;
+  assert.equal(res.source, 'local');
+  assert.equal(res.note, '模型返回错误（UNKNOWN: message.content.flatMap is not a function），已回退英文原文');
+});
+
 test('local translation whose code block drifted is rejected outright', async (t) => {
   const root = await tempCacheDir(t);
   const deps = baseDeps({
