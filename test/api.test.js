@@ -454,3 +454,63 @@ test('POST /ask with no distinctive term skips evidence search', async () => {
   assert.equal(res.json().result.term, null)
 })
 
+// ==== 0.5.0: /brief content source (official upstream Q&A <-> local excerpt) ====
+
+test('POST /brief source=local: excerpt only — askQuestion and fetchImpl never run', async () => {
+  const calls = []
+  const deps = baseDeps({
+    loadIndex: async () => ({ repo: 'acme/widgets', fetchedAt: '2026-01-18T00:00:00.000Z', pages: [{ n: 1, title: 'Overview', file: 'pages/01.md', chars: 3 }], totalChars: 3 }),
+    buildBrief: async (index, root, opts) => { calls.push(opts.lang); return { repo: index.repo, conclusion: 'local c', sections: [] } },
+    askQuestion: async () => { calls.push('ASK'); return 'nope' },
+    fetchImpl: async () => { calls.push('FETCH'); throw new Error('network must stay silent in local mode') },
+  })
+  const res = await call(deps, fakeReq({ method: 'POST', url: '/deepwiki/api/brief', body: { repo: 'acme/widgets', source: 'local' } }))
+  assert.equal(res.statusCode, 200)
+  assert.deepEqual(res.json().result, { kind: 'local', source: 'local', note: null, brief: { repo: 'acme/widgets', conclusion: 'local c', sections: [] } })
+  assert.deepEqual(calls, ['zh'], 'local mode runs buildBrief once with the panel language and never touches upstream')
+  assert.equal(deps._locks.size, 0, 'brief stays read-only: no fetch mutex either way')
+})
+
+test('POST /brief source=local ignores a warm wiki.zh.md cache', async (t) => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'dsh-brief-src-'))
+  t.after(() => fs.rm(root, { recursive: true, force: true }))
+  await fs.mkdir(path.join(root, 'acme__widgets'), { recursive: true })
+  const ZH = ['一句话：Ky 是极简 HTTP 客户端。', '', '## 1. 一句话定位 + 它解决什么问题', '正文一。', '', '## 2. 核心理念 / 为什么这么设计', '正文二。'].join('\n')
+  await fs.writeFile(path.join(root, 'acme__widgets', 'wiki.zh.md'), '<!-- dsh-deepwiki-brief-zh fetchedAt=2026-01-18T00:00:00.000Z -->\n' + ZH, 'utf8')
+  let asks = 0
+  const deps = baseDeps({
+    cacheRoot: root,
+    loadIndex: async () => ({ repo: 'acme/widgets', fetchedAt: '2026-01-18T00:00:00.000Z', pages: [{ n: 1, title: 'Overview', file: 'pages/01.md', chars: 3 }], totalChars: 3 }),
+    buildBrief: async () => ({ repo: 'acme/widgets', conclusion: 'local c', sections: [] }),
+    askQuestion: async () => { asks++; return ZH },
+  })
+  const off = await call(deps, fakeReq({ method: 'POST', url: '/deepwiki/api/brief', body: { repo: 'acme/widgets' } }))
+  assert.equal(off.json().result.source, 'cache', 'official mode still serves the cached Chinese brief')
+  const loc = await call(deps, fakeReq({ method: 'POST', url: '/deepwiki/api/brief', body: { repo: 'acme/widgets', source: 'local' } }))
+  assert.equal(loc.json().result.kind, 'local')
+  assert.equal(loc.json().result.note, null, 'an explicit local choice is not a fallback, so no note')
+  assert.equal(loc.json().result.brief.conclusion, 'local c', 'local mode must not serve the cached upstream document')
+  assert.equal(asks, 0)
+})
+
+test('POST /brief source: missing, empty, null or bogus values stay on the official pipeline', async () => {
+  for (const body of [{ repo: 'acme/widgets' }, { repo: 'acme/widgets', source: '' }, { repo: 'acme/widgets', source: null }, { repo: 'acme/widgets', source: 'garbage' }, { repo: 'acme/widgets', source: 42 }]) {
+    let asks = 0
+    const deps = baseDeps({
+      loadIndex: async () => ({ repo: 'acme/widgets', fetchedAt: '2026-01-18T00:00:00.000Z', pages: [], totalChars: 0 }),
+      buildBrief: async () => ({ repo: 'acme/widgets', conclusion: 'local c', sections: [] }),
+      askQuestion: async () => { asks++; throw new McpError('transient', 'HTTP 500') },
+    })
+    const res = await call(deps, fakeReq({ method: 'POST', url: '/deepwiki/api/brief', body }))
+    assert.equal(asks, 1, JSON.stringify(body) + ' must still attempt the upstream path')
+    assert.ok(String(res.json().result.note).includes('中文速览生成失败'), 'fallback note still explains the failure')
+  }
+})
+
+test('POST /brief source=local still needs the cache: unfetched repo is 404 NO_CACHE', async () => {
+  const deps = baseDeps({ loadIndex: async () => null })
+  const res = await call(deps, fakeReq({ method: 'POST', url: '/deepwiki/api/brief', body: { repo: 'acme/widgets', source: 'local' } }))
+  assert.equal(res.statusCode, 404)
+  assert.equal(res.json().error.code, 'NO_CACHE')
+})
+

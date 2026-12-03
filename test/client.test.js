@@ -281,9 +281,9 @@ test('panel renders quiet catalog: brand header, fetch bar, skeleton rows, off-c
   assert.ok(!nodes.some((n) => n.type === 'img' && String(n.props.src).includes('wzvx.png')), 'no avatar on main screen')
 })
 
-function bootModule(React) {
+function bootModule(React, extra) {
   let module = null
-  const sandbox = makeSandbox()
+  const sandbox = makeSandbox(extra)
   sandbox.window = { __ModuleLoader__: { load(spec) { module = spec.factory((q) => (q === 'react' ? React : null)) } } }
   vm.createContext(sandbox)
   vm.runInContext(clientSrc, sandbox)
@@ -464,3 +464,112 @@ test('settings modal holds config fields, maintenance actions and the footer', (
   assert.ok(nodes.some((n) => n.type === 'img' && String(n.props.src).includes('wzvx.png')), 'avatar inside modal')
   assert.ok(nodes.some((n) => n.type === 'a' && String(n.props.href).endsWith('/issues')), 'feedback link inside modal')
 })
+
+// ==== 0.5.0: 速览来源开关（官方问答 <-> 本地摘录） ====
+
+function fakeStore() {
+  const map = new Map()
+  return { map, getItem: (k) => (map.has(k) ? map.get(k) : null), setItem: (k, v) => { map.set(k, String(v)) } }
+}
+
+test('0.5.0 dictionaries carry the brief source-toggle keys in both languages', () => {
+  const { zh, en } = dictPair()
+  for (const k of ['brief.mode.title', 'brief.mode.official', 'brief.mode.local',
+    'brief.mode.tip.official', 'brief.mode.tip.local', 'brief.loading.local']) {
+    assert.ok(zh[k], k + ' in ZH')
+    assert.ok(en[k], k + ' in EN')
+  }
+  assert.notEqual(zh['brief.loading'], zh['brief.loading.local'], 'the local path must not advertise a 1-2 minute wait')
+  assert.match(zh['brief.mode.tip.official'], /分钟|上游/)
+})
+
+test('brief source preference persists in localStorage and survives junk', () => {
+  const { React } = collectReact()
+  const store = fakeStore()
+  const module = bootModule(React, { localStorage: store })
+  const { readBriefSource, writeBriefSource, BRIEF_SOURCE_KEY } = module.__internals
+  assert.equal(BRIEF_SOURCE_KEY, 'dsh-deepwiki.briefSource')
+  assert.equal(readBriefSource(), 'official', 'unset preference keeps the 0.3/0.4 behaviour')
+  writeBriefSource('local')
+  assert.equal(store.map.get(BRIEF_SOURCE_KEY), 'local')
+  assert.equal(readBriefSource(), 'local')
+  store.map.set(BRIEF_SOURCE_KEY, 'garbage')
+  assert.equal(readBriefSource(), 'official', 'a tampered value falls back to official')
+  writeBriefSource('bogus')
+  assert.equal(store.map.get(BRIEF_SOURCE_KEY), 'official', 'never persist an unknown mode')
+})
+
+test('brief source helpers survive a missing or hostile localStorage (vm realms, privacy mode)', () => {
+  const { React } = collectReact()
+  const absent = bootModule(React)
+  assert.equal(absent.__internals.readBriefSource(), 'official', 'no localStorage in the realm -> default, no throw')
+  absent.__internals.writeBriefSource('local')
+  const hostile = bootModule(React, { localStorage: { getItem() { throw new Error('blocked') }, setItem() { throw new Error('blocked') } } })
+  assert.equal(hostile.__internals.readBriefSource(), 'official')
+  hostile.__internals.writeBriefSource('local')
+})
+
+test('briefRequestBody normalizes the toggle before it reaches /brief', () => {
+  const { React } = collectReact()
+  const module = bootModule(React)
+  const b = module.__internals.briefRequestBody
+  // {...} spread: objects built inside the vm realm have that realm's Object.prototype,
+  // so strict deepEqual would fail on structure-equal-but-cross-realm values.
+  assert.deepEqual({ ...b('acme/widgets', 'zh', false, 'local') }, { repo: 'acme/widgets', lang: 'zh', force: false, source: 'local' })
+  assert.deepEqual({ ...b('acme/widgets', 'zh', true, 'official') }, { repo: 'acme/widgets', lang: 'zh', force: true, source: 'official' })
+  assert.equal(b('acme/widgets', 'zh', false, undefined).source, 'official', 'missing source stays official')
+  assert.equal(b('acme/widgets', 'zh', false, 'garbage').source, 'official')
+  assert.equal(b('acme/widgets', undefined, false, 'local').lang, 'zh', 'undefined panel language -> zh')
+  assert.equal(b('acme/widgets', 'en', false, 'official').source, 'official', 'en is answered locally by the server; the client must not fake the mode')
+})
+
+test('BriefCard renders the source segmented control with the active mode pressed', () => {
+  const { React, nodes } = collectReact()
+  const module = bootModule(React)
+  const zh = dictPair().zh
+  const clicked = []
+  module.__components.BriefCard({
+    t: (k) => zh[k] || k,
+    brief: { repo: 'acme/widgets', conclusion: 'C', sections: [] },
+    source: 'zh', note: null, mode: 'official', onMode: (v) => clicked.push(v), onExit: () => {},
+  })
+  const seg = nodes.find((n) => n.props.className === 'dw-seg')
+  assert.ok(seg, 'segmented control in the brief header')
+  assert.equal(seg.props['aria-label'], zh['brief.mode.title'])
+  const btns = nodes.filter((n) => n.props.className === 'dw-seg-btn')
+  assert.equal(btns.length, 2, 'exactly two choices')
+  assert.deepEqual(btns.map((n) => n.props['aria-pressed']), ['true', 'false'], 'official active by default')
+  assert.deepEqual(btns.map((n) => n.kids.flat(2).join('')), [zh['brief.mode.official'], zh['brief.mode.local']])
+  btns[1].props.onClick()
+  assert.deepEqual(clicked, ['local'], 'clicking the local choice asks the panel to re-run the brief locally')
+})
+
+test('BriefCard hides the toggle for English panels and for callers that cannot switch', () => {
+  const { React, nodes } = collectReact()
+  const module = bootModule(React)
+  const en = dictPair().en
+  const enT = Object.assign((k) => en[k] || k, { lang: 'en' })
+  module.__components.BriefCard({
+    t: enT, brief: { repo: 'acme/widgets', conclusion: 'C', sections: [] },
+    source: 'local', note: null, mode: 'official', onMode: () => {}, onExit: () => {},
+  })
+  assert.ok(!nodes.some((n) => n.props.className === 'dw-seg'), 'en panels always get the local excerpt, so no switch to offer')
+  // Same React: __components renders through the module's own createElement, so the
+  // second render must land in the same nodes array to be observable.
+  const zh = dictPair().zh
+  module.__components.BriefCard({ t: (k) => zh[k] || k, brief: { repo: 'a/b', conclusion: 'C', sections: [] }, onExit: () => {} })
+  assert.ok(nodes.some((n) => n.props.className === 'dw-brief'), 'card itself still renders without the toggle')
+  assert.equal(nodes.filter((n) => n.props.className === 'dw-seg').length, 0, 'no control without an onMode handler')
+})
+
+test('panel wiring: choice is read on open, written on switch, and the styles stay on tokens', () => {
+  assert.ok(clientSrc.includes('body: briefRequestBody(repo, t.lang, force, source)'), '/brief body carries the normalized source')
+  assert.ok(clientSrc.includes('const [briefSource, setBriefSource] = useState(readBriefSource())'), 'panel seed reads the stored preference')
+  assert.ok(clientSrc.includes('setBriefSource(mode)') && clientSrc.includes('writeBriefSource(mode)'), 'switching updates state and persists it in one step')
+  assert.ok(clientSrc.includes('runBrief(repo, false, briefSource)'), 'opening the brief applies the stored preference')
+  assert.ok(clientSrc.indexOf('writeBriefSource(mode)') < clientSrc.indexOf('const chooseBriefSource') + 900, 'persistence happens inside the chooser, not somewhere unreachable')
+  assert.match(clientSrc, /\.dw-seg \{[^}]*var\(--dsw-alias-bg-layer-2/, 'segment track uses design tokens only')
+  assert.match(clientSrc, /\.dw-seg-btn\[aria-pressed="true"\] \{/, 'active choice has a pressed style')
+  assert.doesNotMatch(clientSrc, /sessionStorage/, 'preference is a per-browser default, not per-session')
+})
+

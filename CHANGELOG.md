@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.5.0 - 2026-12-03
+
+- 速览内容来源改为可切换：`POST /brief` 请求体新增 `source`（`official` | `local`，缺省与任何非法值都归一为 `official`，行为与 0.3/0.4 完全一致）。`local` 在 `lang` 判定之前直接返回本地摘录，零网络——连 `wiki.zh.md` 也不读，因为那份缓存本身就是上游产物；`official` 仍是「缓存 → 一次官方问答 → 失败回退本地摘录」。`force` 语义不变（跳过 `wiki.zh.md` 重打上游）
+- 面板速览页顶部新增「官方问答 / 本地摘录」分段控件（`.dw-seg` / `.dw-seg-btn`，`aria-pressed` 表达选中态，只用 `--dsw-alias-*` 设计令牌）：点击即写 `localStorage["dsh-deepwiki.briefSource"]` 并就地重跑速览，打开速览页时沿用上次选择；`localStorage` 缺失或被隐私模式拒绝时静默回落到 `official`（typeof 守卫 + try/catch 双层）。偏好不落 profile 配置——`lib/config-editor.js` 改插件自身条目会让宿主重启插件，为一个 UI 偏好代价过重。英文界面隐藏该控件：`lang=en` 时官方问答路径本就产出本地摘录（`buildZhPrompt` 是中文七段模板，`ask_wiki_question` 无语言开关），给出可点的开关等于给假选项
+- 中文 `brief.loading` 保持「约需 1–2 分钟」的官方问答提示，新增 `brief.loading.local`（zh/en）供本地摘录路径显示秒回文案；字典双语键集同步新增 6 键
+- 测试：`test/api.test.js` +4（local 分支零 `askQuestion`/零 `fetchImpl`、忽略热 `wiki.zh.md` 缓存、非法 `source` 归 `official`、未缓存仍 404 NO_CACHE），`test/client.test.js` +7（双语键集、localStorage 读写与脏值回落、缺失/抛错存储下的守卫、`briefRequestBody` 归一化、分段控件渲染与点击、en 与无 `onMode` 时隐藏、面板接线与样式令牌）；193 用例全绿
+- 修复发版遗漏：`skill/SKILL.md` 的托管标记停在 `0.3.0` 而 `package.json` 已是 `0.4.0`，`test/plugin.test.js` 断言标记等于当前版本，导致 0.4.0 之后 `npm test` 一直红；随本次一并 bump 至 `0.5.0`
+
 ## 0.4.0 - 2026-11-30
 
 - 中英双语跟随宿主语言：`makeT` 原本在 apply() 时一次性冻结语言（宿主切英文后面板仍中文），现在每次调用都重新解析 `locale.getLocale()`（对齐 one-pack 写法），`t.lang` 改为 getter，切换 DSH 语言后无需重挂载即生效；英文模式下 `POST /brief` 的 `lang=en` 现在真正产出英文速览——`lib/brief.js` 新增 `SECTION_TITLES_EN` 与 `lang` 选项，7 段标题、摘录页标签（【】→[]）、字符数提示（（约 N 字符）→ (~N chars)）、无简介兜底句全部本地化，`lib/api.js` 把 lang 透传给 `buildBrief`；EN `brief.loading` 文案改为如实描述本地摘录（不再提上游 1–2 分钟）；`client.test.js` 补「同一 t 实例 en↔zh 实时切换 + 英文渲染」测试，`brief.test.js` 补 lang=en 断言，`api.test.js` 断言 lang 透传

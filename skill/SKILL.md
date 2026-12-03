@@ -74,4 +74,4 @@ fetch 报 `Repository not found` / 未收录时，不要裸报错，照此指引
 - 速览文档只写进当前工作区一个文件，重复速览同一仓库时覆盖同名文件。
 - 原文预算是硬约束：宁可少读一页，也不要把整站 wiki 灌进上下文。
 
-<!-- dsh-deepwiki-managed:0.3.0 -->
+<!-- dsh-deepwiki-managed:0.5.0 -->
