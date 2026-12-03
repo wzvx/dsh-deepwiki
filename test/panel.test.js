@@ -42,6 +42,7 @@ class Harness {
   makeCtx() {
     const self = this
     const base = {
+      // 0.6.0：插件经 ctx.get('llm') 惰性取宿主模型服务，测试里给个假的流式 stub
       tools: { register: (name, def) => self.registrations.push({ name, def }) },
       logger: { info: () => {}, warn: () => {}, error: () => {} },
       webServer: {
@@ -57,6 +58,7 @@ class Harness {
           }
         }
         if (name === 'connection' && self.opts.connection) return self.opts.connection
+        if (name === 'llm' && self.opts.llm) return self.opts.llm
         return undefined
       },
       fiber: { entry: this.entry },
@@ -156,6 +158,128 @@ test('GET config 反映当前生效配置（parseNum 之后的值）', async () 
   assert.equal(cfg.current.ttlDays, 90, 'ttlDays 被钳到上限 90')
   assert.equal(cfg.current.pageMaxChars, 18000)
   assert.equal(cfg.dataDir, dir)
+  await fs.rm(dir, { recursive: true, force: true })
+})
+
+
+// ==== 0.6.0 接线：ctx.llm 翻译链路（真 index.js + 真 lib/*，只有模型是假的） ====
+
+const WIKI_PAGES = {
+  'pages/01-overview.md': [
+    '# Overview',
+    '',
+    'Ky is a tiny HTTP client built on top of fetch, with retries and hooks.',
+    'It has zero dependencies and works in every modern browser, Node.js and Deno.',
+    '',
+    '## Install',
+    '',
+    'Install it with your package manager of choice and import the default export.',
+  ].join(String.fromCharCode(10)),
+  'pages/02-architecture.md': [
+    '# Architecture',
+    '',
+    'Ky wraps the global fetch function and layers a request pipeline on top of it.',
+    'Each request passes through before-request hooks, then the core caller, then response parsing.',
+    'The design keeps the core tiny while letting callers compose behaviour through the hook chain.',
+  ].join(String.fromCharCode(10)),
+}
+
+async function seedCache(dir) {
+  const repoDir = path.join(dir, 'acme__widgets')
+  await fs.mkdir(path.join(repoDir, 'pages'), { recursive: true })
+  const pages = Object.entries(WIKI_PAGES).map(([file, text], i) => ({ n: i + 1, title: file.split('-').slice(1)[0].replace('.md', ''), file, chars: text.length }))
+  await fs.writeFile(path.join(repoDir, 'index.json'), JSON.stringify({
+    repo: 'acme/widgets',
+    fetchedAt: '2026-01-18T00:00:00.000Z',
+    structure: '## Overview\n## Architecture',
+    totalChars: Object.values(WIKI_PAGES).join('').length,
+    pages,
+  }), 'utf8')
+  for (const [file, text] of Object.entries(WIKI_PAGES)) await fs.writeFile(path.join(repoDir, file), text, 'utf8')
+  return repoDir
+}
+
+function llmStub(state) {
+  return {
+    listProviders: () => [{ id: 'deepseek', name: 'DeepSeek' }],
+    listModels: async (p) => (p === 'deepseek' ? [{ id: 'deepseek-chat', name: 'Chat' }, { id: 'deepseek-flash', name: 'Flash' }] : []),
+    stream(req) {
+      state.requests.push(req)
+      const marks = String(req.messages[0].content).match(/^:::DWSEG::: \d+$/gm) || []
+      return (async function* () {
+        yield { type: 'text-delta', index: 0, text: '这是译文：' }
+        for (let i = 0; i < marks.length; i += 1) {
+          yield { type: 'block-start', index: 0, blockType: 'text' }
+          yield { type: 'text-delta', index: 0, text: String.fromCharCode(10) + marks[i] + String.fromCharCode(10) + '中文段落' + (i + 1) + '。' + String.fromCharCode(10) }
+          yield { type: 'block-end', index: 0, block: {} }
+        }
+        yield { type: 'finish', reason: 'stop' }
+      })()
+    },
+  }
+}
+
+test('ctx.llm 接线：本地摘录经宿主模型译成中文并缓存，第二次只读缓存', async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'dw-tr-'))
+  const repoDir = await seedCache(dir)
+  const state = { requests: [] }
+  const t = new Harness(dir, { llm: llmStub(state) })
+  await t.apply({
+    dataDir: dir, skillsDir: path.join(dir, 'skills'),
+    translateProvider: 'hosted', translateModel: 'auto', translateTimeoutMs: 30000,
+  })
+  const handler = t.handler()
+
+  const cfgRes = makeRes()
+  await handler(makeReq('GET', '/deepwiki/api/config'), cfgRes)
+  assert.equal(cfgRes.json().result.current.translateProvider, 'hosted', 'plugin config carries the translator setting')
+
+  const probe = makeRes()
+  await handler(makeReq('GET', '/deepwiki/api/llm-models'), probe)
+  const p = probe.json().result
+  assert.equal(p.llmReady, true)
+  assert.equal(p.models.length, 2)
+  assert.equal(p.deeplReady, false)
+
+  const first = makeRes()
+  await handler(makeReq('POST', '/deepwiki/api/brief', { repo: 'acme/widgets', source: 'local' }), first)
+  const r1 = first.json().result
+  assert.equal(first.statusCode, 200)
+  assert.equal(r1.source, 'local-zh', 'hosted translator produced Chinese body text')
+  assert.equal(r1.provider, 'deepseek/deepseek-flash', 'auto choice prefers the small model')
+  assert.equal(r1.note, null)
+  assert.equal(r1.brief.conclusion, '中文段落1。')
+  assert.ok(!/[A-Za-z]{12,}/.test(Object.values(r1.brief.sections).map((s) => s.body || '').join(' ')), 'no English excerpt left in the card')
+  assert.equal(state.requests.length, 1, 'exactly one model call for the whole brief')
+  assert.equal(state.requests[0].provider, 'deepseek')
+  assert.equal(state.requests[0].purpose, 'deepwiki-brief-translation')
+  assert.equal(state.requests[0].messages[0].role, 'user')
+  assert.ok(state.requests[0].signal instanceof AbortSignal)
+  const cached = JSON.parse(await fs.readFile(path.join(repoDir, 'brief.local-zh.json'), 'utf8'))
+  assert.equal(cached.fetchedAt, '2026-01-18T00:00:00.000Z')
+  assert.ok(cached.originals[0].startsWith('Ky is a tiny HTTP client'))
+
+  const second = makeRes()
+  await handler(makeReq('POST', '/deepwiki/api/brief', { repo: 'acme/widgets', source: 'local' }), second)
+  const r2 = second.json().result
+  assert.equal(r2.source, 'local-cache')
+  assert.equal(r2.brief.conclusion, '中文段落1。')
+  assert.equal(state.requests.length, 1, 'the cache serves without waking the model')
+  await fs.rm(dir, { recursive: true, force: true })
+}) 
+
+test('宿主没有 llm 服务时本地摘录照旧返回英文并说明原因', async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'dw-tr-none-'))
+  await seedCache(dir)
+  const t = new Harness(dir) // ctx.get('llm') -> undefined
+  await t.apply({ dataDir: dir, skillsDir: path.join(dir, 'skills'), translateProvider: 'hosted' })
+  const res = makeRes()
+  await t.handler()(makeReq('POST', '/deepwiki/api/brief', { repo: 'acme/widgets', source: 'local' }), res)
+  const r = res.json().result
+  assert.equal(res.statusCode, 200)
+  assert.equal(r.source, 'local')
+  assert.equal(r.note, '宿主未提供模型服务（ctx.llm 不可用），已回退英文原文')
+  assert.ok(r.brief.conclusion.startsWith('Ky is a tiny HTTP client'), 'English excerpt intact')
   await fs.rm(dir, { recursive: true, force: true })
 })
 

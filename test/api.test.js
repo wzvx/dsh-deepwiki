@@ -272,7 +272,7 @@ test('POST /brief lang=en → wrapped local result via buildBrief(index, cacheRo
   })
   const ok = await call(deps, fakeReq({ method: 'POST', url: '/deepwiki/api/brief', body: { repo: 'acme/widgets', lang: 'en' } }))
   assert.equal(ok.statusCode, 200)
-  assert.deepEqual(ok.json().result, { kind: 'local', source: 'local', note: null, brief: { repo: 'acme/widgets', conclusion: 'c', sections: [] } })
+  assert.deepEqual(ok.json().result, { kind: 'local', source: 'local', note: null, provider: null, brief: { repo: 'acme/widgets', conclusion: 'c', sections: [] } })
   assert.deepEqual(seen, [{ repo: 'acme/widgets', root: 'C:\\tmp\\cache', now: Date.parse('2026-01-20T00:00:00.000Z'), lang: 'en' }])
   assert.equal(seen[0].lang, 'en', 'panel EN language must reach buildBrief so scaffolding is English')
   assert.equal(deps._locks.size, 0, 'brief is read-only: never takes the fetch mutex')
@@ -466,7 +466,7 @@ test('POST /brief source=local: excerpt only — askQuestion and fetchImpl never
   })
   const res = await call(deps, fakeReq({ method: 'POST', url: '/deepwiki/api/brief', body: { repo: 'acme/widgets', source: 'local' } }))
   assert.equal(res.statusCode, 200)
-  assert.deepEqual(res.json().result, { kind: 'local', source: 'local', note: null, brief: { repo: 'acme/widgets', conclusion: 'local c', sections: [] } })
+  assert.deepEqual(res.json().result, { kind: 'local', source: 'local', note: null, provider: null, brief: { repo: 'acme/widgets', conclusion: 'local c', sections: [] } })
   assert.deepEqual(calls, ['zh'], 'local mode runs buildBrief once with the panel language and never touches upstream')
   assert.equal(deps._locks.size, 0, 'brief stays read-only: no fetch mutex either way')
 })
@@ -513,4 +513,253 @@ test('POST /brief source=local still needs the cache: unfetched repo is 404 NO_C
   assert.equal(res.statusCode, 404)
   assert.equal(res.json().error.code, 'NO_CACHE')
 })
+
+// ==== 0.6.0: 本地摘录跟随界面语言（宿主模型 / DeepL 翻译 + 译文缓存） ====
+
+const NL = String.fromCharCode(10);
+const FENCE = '```';
+const TR_CFG = (over = {}) => ({ ttlDays: 7, pageMaxChars: 18000, askTimeoutMs: 90000, translateProvider: 'hosted', translateModel: 'auto', translateTimeoutMs: 60000, ...over });
+const TR_INDEX = { repo: 'acme/widgets', fetchedAt: '2026-01-18T00:00:00.000Z', pages: [{ n: 1, title: 'Overview', file: 'pages/01.md', chars: 3 }], totalChars: 3 };
+const TR_EN_BODY = 'It wraps fetch.' + NL + NL + FENCE + 'js' + NL + "import ky from 'ky'" + NL + FENCE;
+const TR_ZH_BODY = '它封装了 fetch。' + NL + NL + FENCE + 'js' + NL + "import ky from 'ky'" + NL + FENCE;
+const trBrief = () => ({ repo: 'acme/widgets', conclusion: 'Ky is a tiny HTTP client.', sections: [{ n: 1, title: '一句话定位', body: TR_EN_BODY, pages: ['Overview'] }] });
+
+async function tempCacheDir(t) {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'dsh-brief-tr-'));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  await fs.mkdir(path.join(root, 'acme__widgets'), { recursive: true });
+  return root;
+}
+
+test('local + hosted: excerpt translated once, cached, cache served, force re-translates', async (t) => {
+  const root = await tempCacheDir(t);
+  let tr = 0;
+  let noTranslate = false;
+  const deps = baseDeps({
+    cacheRoot: root,
+    getConfig: () => TR_CFG(),
+    loadIndex: async () => TR_INDEX,
+    buildBrief: async () => trBrief(),
+    askQuestion: async () => { throw new Error('local mode must never hit the official Q&A') },
+    translateSegments: async (opts) => {
+      if (noTranslate) throw new Error('cached translation must be reused');
+      tr++;
+      assert.deepEqual(opts.segments, ['Ky is a tiny HTTP client.', TR_EN_BODY]);
+      assert.equal(opts.provider, 'hosted');
+      assert.equal(opts.model, 'auto');
+      return { translated: ['Ky 是极简 HTTP 客户端。', TR_ZH_BODY], provider: 'deepseek/deepseek-flash', reason: null };
+    },
+  });
+  const first = (await call(deps, fakeReq({ method: 'POST', url: '/deepwiki/api/brief', body: { repo: 'acme/widgets', source: 'local' } }))).json().result;
+  assert.equal(first.source, 'local-zh');
+  assert.equal(first.note, null, 'a successful translation is not a fallback');
+  assert.equal(first.provider, 'deepseek/deepseek-flash');
+  assert.equal(first.brief.conclusion, 'Ky 是极简 HTTP 客户端。');
+  assert.equal(first.brief.sections[0].body.startsWith('它封装了 fetch。'), true);
+  assert.equal(tr, 1);
+  assert.equal(deps._locks.size, 0, 'translation still never takes the fetch mutex');
+  const saved = JSON.parse(await fs.readFile(path.join(root, 'acme__widgets', 'brief.local-zh.json'), 'utf8'));
+  assert.equal(saved.fetchedAt, TR_INDEX.fetchedAt);
+  assert.equal(saved.provider, 'deepseek/deepseek-flash');
+  assert.deepEqual(saved.originals, ['Ky is a tiny HTTP client.', TR_EN_BODY]);
+  assert.deepEqual(saved.segments, [first.brief.conclusion, first.brief.sections[0].body]);
+  noTranslate = true;
+  const again = (await call(deps, fakeReq({ method: 'POST', url: '/deepwiki/api/brief', body: { repo: 'acme/widgets', source: 'local' } }))).json().result;
+  assert.equal(again.source, 'local-cache');
+  assert.equal(again.provider, 'deepseek/deepseek-flash');
+  assert.equal(again.brief.conclusion, 'Ky 是极简 HTTP 客户端。', 'cache must fill the card body');
+  assert.equal(tr, 1, 'second call is cache-only');
+  noTranslate = false;
+  const forced = (await call(deps, fakeReq({ method: 'POST', url: '/deepwiki/api/brief', body: { repo: 'acme/widgets', source: 'local', force: true } }))).json().result;
+  assert.equal(forced.source, 'local-zh');
+  assert.equal(tr, 2, 'force skips the translation cache');
+});
+
+test('local + hosted: stale translation cache is ignored after a refresh', async (t) => {
+  const root = await tempCacheDir(t);
+  await fs.writeFile(path.join(root, 'acme__widgets', 'brief.local-zh.json'), JSON.stringify({
+    fetchedAt: '2020-01-01T00:00:00.000Z', provider: 'old/x', originals: ['a'], segments: ['甲'],
+  }), 'utf8');
+  let tr = 0;
+  const deps = baseDeps({
+    cacheRoot: root,
+    getConfig: () => TR_CFG(),
+    loadIndex: async () => TR_INDEX,
+    buildBrief: async () => trBrief(),
+    translateSegments: async () => { tr++; return { translated: ['Ky 是极简 HTTP 客户端。', TR_ZH_BODY], provider: 'deepseek/deepseek-chat', reason: null }; },
+  });
+  const res = (await call(deps, fakeReq({ method: 'POST', url: '/deepwiki/api/brief', body: { repo: 'acme/widgets', source: 'local' } }))).json().result;
+  assert.equal(res.source, 'local-zh');
+  assert.equal(tr, 1, 'a cache bound to another fetchedAt must not serve stale text');
+});
+
+test('local + hosted: drifted cache segments (page text changed) re-translate instead of misaligning', async (t) => {
+  const root = await tempCacheDir(t);
+  await fs.writeFile(path.join(root, 'acme__widgets', 'brief.local-zh.json'), JSON.stringify({
+    fetchedAt: TR_INDEX.fetchedAt, provider: 'deepseek/deepseek-chat',
+    originals: ['totally different english'], segments: ['对不上'],
+  }), 'utf8');
+  let tr = 0;
+  const deps = baseDeps({
+    cacheRoot: root,
+    getConfig: () => TR_CFG(),
+    loadIndex: async () => TR_INDEX,
+    buildBrief: async () => trBrief(),
+    translateSegments: async () => { tr++; return { translated: ['Ky 是极简 HTTP 客户端。', TR_ZH_BODY], provider: 'p/m', reason: null }; },
+  });
+  const res = (await call(deps, fakeReq({ method: 'POST', url: '/deepwiki/api/brief', body: { repo: 'acme/widgets', source: 'local' } }))).json().result;
+  assert.equal(tr, 1, 'originals must match segment-for-segment before the cache is trusted');
+  assert.equal(res.source, 'local-zh');
+});
+
+test('local translation failures fall back to the English excerpt with an explanatory note', async (t) => {
+  const root = await tempCacheDir(t);
+  const reasons = [
+    ['llm-unavailable', '宿主未提供模型服务（ctx.llm 不可用），已回退英文原文'],
+    ['no-host-model', '宿主没有已配置的模型，已回退英文原文'],
+    ['no-deepl-key', '没有读到 DEEPL_API_KEY，已回退英文原文'],
+    ['deepl-http-429', 'DeepL 免费额度已用尽，已回退英文原文'],
+    ['stream-aborted', '翻译超时或被中断，已回退英文原文'],
+  ];
+  for (const [reason, expected] of reasons) {
+    const deps = baseDeps({
+      cacheRoot: root,
+      getConfig: () => TR_CFG(),
+      loadIndex: async () => TR_INDEX,
+      buildBrief: async () => trBrief(),
+      translateSegments: async () => ({ translated: null, provider: null, reason }),
+    });
+    const res = (await call(deps, fakeReq({ method: 'POST', url: '/deepwiki/api/brief', body: { repo: 'acme/widgets', source: 'local' } }))).json().result;
+    assert.equal(res.source, 'local', reason + ' must present the excerpt, never an empty card');
+    assert.equal(res.note, expected);
+    assert.equal(res.provider, null);
+    assert.equal(res.brief.conclusion, 'Ky is a tiny HTTP client.', 'English original preserved');
+  }
+  const files = await fs.readdir(path.join(root, 'acme__widgets'));
+  assert.equal(files.includes('brief.local-zh.json'), false, 'a failed translation must not be cached');
+});
+
+test('local translation whose code block drifted is rejected outright', async (t) => {
+  const root = await tempCacheDir(t);
+  const deps = baseDeps({
+    cacheRoot: root,
+    getConfig: () => TR_CFG(),
+    loadIndex: async () => TR_INDEX,
+    buildBrief: async () => trBrief(),
+    translateSegments: async () => ({ translated: ['Ky 是极简 HTTP 客户端。', '它封装了 fetch。' + NL + NL + FENCE + 'js' + NL + "import ky from 'ky' // 导入" + NL + FENCE], provider: 'p/m', reason: null }),
+  });
+  const res = (await call(deps, fakeReq({ method: 'POST', url: '/deepwiki/api/brief', body: { repo: 'acme/widgets', source: 'local' } }))).json().result;
+  assert.equal(res.source, 'local');
+  assert.equal(res.note, '译文里的代码块与原文不一致，已回退英文原文');
+  assert.equal(res.brief.sections[0].body, TR_EN_BODY, 'code must stay verbatim');
+});
+
+test('local + translateProvider=auto (default) never calls a model — 0.5.0 behaviour intact', async () => {
+  const deps = baseDeps({
+    loadIndex: async () => TR_INDEX,
+    buildBrief: async () => trBrief(),
+    translateSegments: async () => { throw new Error('auto must not translate') },
+    fetchImpl: async () => { throw new Error('auto must not touch the network') },
+  });
+  const res = (await call(deps, fakeReq({ method: 'POST', url: '/deepwiki/api/brief', body: { repo: 'acme/widgets', source: 'local' } }))).json().result;
+  assert.deepEqual(res, { kind: 'local', source: 'local', note: null, provider: null, brief: { repo: 'acme/widgets', conclusion: 'Ky is a tiny HTTP client.', sections: [{ n: 1, title: '一句话定位', body: TR_EN_BODY, pages: ['Overview'] }] } });
+});
+
+test('local + EN panel language never translates', async () => {
+  const deps = baseDeps({
+    getConfig: () => TR_CFG(),
+    loadIndex: async () => TR_INDEX,
+    buildBrief: async (index, root, opts) => { assert.equal(opts.lang, 'en'); return trBrief(); },
+    translateSegments: async () => { throw new Error('EN brief already matches the cached page language') },
+  });
+  const res = (await call(deps, fakeReq({ method: 'POST', url: '/deepwiki/api/brief', body: { repo: 'acme/widgets', lang: 'en', source: 'local' } }))).json().result;
+  assert.equal(res.source, 'local');
+  assert.equal(res.note, null);
+});
+
+test('local + hosted with nothing translatable says so instead of failing', async () => {
+  const deps = baseDeps({
+    getConfig: () => TR_CFG(),
+    loadIndex: async () => TR_INDEX,
+    buildBrief: async () => ({ repo: 'acme/widgets', conclusion: '', sections: [{ n: 1, title: 'x', body: null }] }),
+    translateSegments: async () => { throw new Error('nothing to send') },
+  });
+  const res = (await call(deps, fakeReq({ method: 'POST', url: '/deepwiki/api/brief', body: { repo: 'acme/widgets', source: 'local' } }))).json().result;
+  assert.equal(res.source, 'local');
+  assert.equal(res.note, '缓存里没有可翻译的内容');
+});
+
+test('local mode still never touches wiki.zh.md or the official pipeline', async (t) => {
+  const root = await tempCacheDir(t);
+  await fs.writeFile(path.join(root, 'acme__widgets', 'wiki.zh.md'), '<!-- dsh-deepwiki-brief-zh fetchedAt=2026-01-18T00:00:00.000Z -->' + NL + '一句话：上游产物。', 'utf8');
+  const deps = baseDeps({
+    cacheRoot: root,
+    getConfig: () => TR_CFG({ translateProvider: 'deepl-free' }),
+    loadIndex: async () => TR_INDEX,
+    buildBrief: async () => trBrief(),
+    askQuestion: async () => { throw new Error('official Q&A must stay out of local mode') },
+    readEnv: () => 'k',
+    translateSegments: async (opts) => { assert.equal(opts.provider, 'deepl-free'); return { translated: opts.segments.map((s) => '中' + s), provider: 'deepl-free', reason: null }; },
+  });
+  const res = (await call(deps, fakeReq({ method: 'POST', url: '/deepwiki/api/brief', body: { repo: 'acme/widgets', source: 'local' } }))).json().result;
+  assert.equal(res.source, 'local-zh');
+  assert.equal(res.provider, 'deepl-free');
+  assert.equal(res.brief.conclusion, '中Ky is a tiny HTTP client.');
+});
+
+test('GET llm-models flattens ctx.llm providers and reports the DeepL key', async () => {
+  const deps = baseDeps({
+    getConfig: () => TR_CFG(),
+    getLLM: async () => ({
+      listProviders: () => [{ id: 'deepseek', name: 'DeepSeek' }, { id: 'pi' }],
+      listModels: async (p) => (p === 'deepseek' ? [{ id: 'deepseek-chat', name: 'Chat' }, { id: 'nope' }] : [{ id: 'gpt-4o-mini' }]),
+    }),
+    readEnv: (k) => (k === 'DEEPL_API_KEY' ? 'secret' : undefined),
+  });
+  const res = await call(deps, fakeReq({ url: '/deepwiki/api/llm-models' }));
+  assert.equal(res.statusCode, 200);
+  const r = res.json().result;
+  assert.equal(r.llmReady, true);
+  assert.deepEqual(r.models, [
+    { provider: 'deepseek', providerName: 'DeepSeek', model: 'deepseek-chat', modelName: 'Chat' },
+    { provider: 'deepseek', providerName: 'DeepSeek', model: 'nope', modelName: 'nope' },
+    { provider: 'pi', providerName: 'pi', model: 'gpt-4o-mini', modelName: 'gpt-4o-mini' },
+  ]);
+  assert.equal(r.deeplReady, true);
+  assert.deepEqual(r.providers, ['auto', 'hosted', 'deepl-free']);
+  assert.deepEqual(r.current, { provider: 'hosted', model: 'auto', timeoutMs: 60000 });
+});
+
+test('GET llm-models degrades to an empty list when the host has no llm service', async () => {
+  const res = await call(baseDeps(), fakeReq({ url: '/deepwiki/api/llm-models' }));
+  assert.equal(res.statusCode, 200);
+  assert.deepEqual(res.json().result, { llmReady: false, models: [], deeplReady: false, providers: ['auto', 'hosted', 'deepl-free'], current: { provider: 'auto', model: 'auto', timeoutMs: 60000 } });
+
+  const boom = baseDeps({ getLLM: async () => { throw new Error('service unavailable') }, readEnv: () => { throw new Error('env blocked') } });
+  const r2 = (await call(boom, fakeReq({ url: '/deepwiki/api/llm-models' }))).json().result;
+  assert.equal(r2.llmReady, false);
+  assert.equal(r2.deeplReady, false);
+});
+
+test('POST config accepts the translate keys and validates them', async () => {
+  const ok = baseDeps();
+  const res = await call(ok, fakeReq({ method: 'POST', url: '/deepwiki/api/config', body: { translateProvider: 'deepl-free', translateModel: 'pi/gpt-4o-mini', translateTimeoutMs: 30000 } }));
+  assert.equal(res.statusCode, 200);
+  assert.deepEqual(res.json().result.saved, { translateProvider: 'deepl-free', translateModel: 'pi/gpt-4o-mini', translateTimeoutMs: 30000 });
+  assert.deepEqual(ok._calls.at(-1), ['config', res.json().result.saved]);
+
+  for (const body of [
+    { translateProvider: 'google' },
+    { translateProvider: 'hosted', translateModel: 'not a model' },
+    { translateModel: 42 },
+    { translateTimeoutMs: 100 },
+    { translateTimeoutMs: 1.5 },
+  ]) {
+    const deps = baseDeps();
+    const bad = await call(deps, fakeReq({ method: 'POST', url: '/deepwiki/api/config', body }));
+    assert.equal(bad.statusCode, 400, JSON.stringify(body) + ' must be rejected');
+    assert.equal(bad.json().error.code, 'BAD_CONFIG');
+    assert.deepEqual(deps._calls, [], 'nothing may be saved for a rejected config');
+  }
+});
 

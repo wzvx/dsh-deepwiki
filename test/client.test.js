@@ -563,7 +563,16 @@ test('BriefCard hides the toggle for English panels and for callers that cannot 
 })
 
 test('panel wiring: choice is read on open, written on switch, and the styles stay on tokens', () => {
-  assert.ok(clientSrc.includes('body: briefRequestBody(repo, t.lang, force, source)'), '/brief body carries the normalized source')
+  assert.ok(clientSrc.includes('body: briefRequestBody(repo, t.lang, force, mode)'), '/brief body carries the normalized source')
+  assert.ok(clientSrc.includes("const mode = normalizeBriefSource(source)"), 'the mode is normalized once, in runBrief')
+  assert.ok(clientSrc.includes("(Number(cfg.translateTimeoutMs) || 60000) + 20000"), 'local mode budgets the translate timeout')
+  assert.ok(clientSrc.includes("(Number(cfg.askTimeoutMs) || Number(meta.askTimeoutMs) || 90000) + 25000"), 'official mode still budgets the ask timeout')
+  assert.ok(clientSrc.includes("api('/llm-models').catch(() => null)"), 'the model probe never blocks the panel')
+  assert.ok(clientSrc.includes('provider: brief.data.provider'), 'the card shows which translator produced the text')
+  assert.ok(clientSrc.includes('tr: trInfo,'), 'settings receive the probe result')
+  assert.ok(clientSrc.includes("selectField('translateProvider'") && clientSrc.includes("selectField('translateModel'"), 'translation mode + model are choosable in settings')
+  assert.ok(clientSrc.includes("field('translateTimeoutMs'"), 'translate timeout is editable')
+  assert.match(clientSrc, /\.dw-ssel \{[^}]*min\(230px,46%\)/, 'select keeps the token-driven field geometry')
   assert.ok(clientSrc.includes('const [briefSource, setBriefSource] = useState(readBriefSource())'), 'panel seed reads the stored preference')
   assert.ok(clientSrc.includes('setBriefSource(mode)') && clientSrc.includes('writeBriefSource(mode)'), 'switching updates state and persists it in one step')
   assert.ok(clientSrc.includes('runBrief(repo, false, briefSource)'), 'opening the brief applies the stored preference')
@@ -571,5 +580,99 @@ test('panel wiring: choice is read on open, written on switch, and the styles st
   assert.match(clientSrc, /\.dw-seg \{[^}]*var\(--dsw-alias-bg-layer-2/, 'segment track uses design tokens only')
   assert.match(clientSrc, /\.dw-seg-btn\[aria-pressed="true"\] \{/, 'active choice has a pressed style')
   assert.doesNotMatch(clientSrc, /sessionStorage/, 'preference is a per-browser default, not per-session')
+})
+function fakeT(dict, lang) {
+  const t = (key, vars) => Object.keys(vars || {}).reduce((s, k) => s.split('{' + k + '}').join(String(vars[k])), dict[key] || key)
+  t.lang = lang
+  return t
+}
+
+const TR_CFG_OK = {
+  current: { ttlDays: 7, pageMaxChars: 18000, askTimeoutMs: 90000, translateProvider: 'hosted', translateModel: 'auto', translateTimeoutMs: 60000 },
+  defaults: {},
+  ranges: { ttlDays: [1, 90], pageMaxChars: [1000, 60000], askTimeoutMs: [5000, 300000], translateTimeoutMs: [5000, 300000] },
+}
+
+function renderSettings(module, t, over) {
+  const inputs = { ttlDays: '7', pageMaxChars: '18000', askTimeoutMs: '90000', translateProvider: 'hosted', translateModel: 'auto', translateTimeoutMs: '60000', ...(over.inputs || {}) }
+  module.__components.SettingsModal({
+    t,
+    config: over.config || TR_CFG_OK,
+    inputs,
+    setInputs: () => {},
+    saveConfig: async () => {},
+    busy: {},
+    meta: { dataDir: 'X', version: '0.6.0' },
+    tr: over.tr,
+    onClose: () => {},
+    onCleanup: () => {},
+  })
+  return inputs
+}
+
+test('SettingsModal offers the translator picked from the /llm-models probe', () => {
+  const { React, nodes } = collectReact()
+  const module = bootModule(React)
+  const zh = dictPair().zh
+  const tr = {
+    llmReady: true, deeplReady: false,
+    providers: ['auto', 'hosted', 'deepl-free'],
+    models: [{ provider: 'deepseek', providerName: 'DeepSeek', model: 'deepseek-flash', modelName: 'Flash' }],
+    current: { provider: 'hosted', model: 'auto', timeoutMs: 60000 },
+  }
+  renderSettings(module, fakeT(zh, 'zh'), { tr })
+  const selects = nodes.filter((n) => n.type === 'select')
+  assert.equal(selects.length, 2, 'translator + model selects')
+  const modeOpts = selects[0].kids.filter((n) => n && n.type === 'option')
+  assert.deepEqual(modeOpts.map((n) => n.props.value), ['auto', 'hosted', 'deepl-free'])
+  assert.deepEqual(modeOpts.map((n) => n.kids.join('')), [zh['config.tr.auto'], zh['config.tr.hosted'], zh['config.tr.deepl']])
+  const modelOpts = selects[1].kids.filter((n) => n && n.type === 'option')
+  assert.deepEqual(modelOpts.map((n) => n.props.value), ['auto', 'deepseek/deepseek-flash'], 'hosted models are chosen as provider/model')
+  assert.ok(nodes.some((n) => n.type === 'select' && n.props.value === 'hosted'), 'current selection shows in the control')
+  assert.ok(nodes.some((n) => n.props.className === 'dw-snote' && n.kids.join('') === zh['config.tr.ok'].replace('{n}', '1')), 'probe result tells the user models were found')
+  assert.ok(nodes.some((n) => n.props.className === 'dw-sec-title' && n.kids.join('') === zh['config.tr']), 'the block is titled')
+  assert.ok(nodes.some((n) => n.type === 'input' && n.props.type === 'number' && n.props.value === '60000'), 'translate timeout stays a number field')
+})
+
+test('SettingsModal explains a missing translator instead of pretending it works', () => {
+  const { React, nodes } = collectReact()
+  const module = bootModule(React)
+  const zh = dictPair().zh
+  renderSettings(module, fakeT(zh, 'zh'), { tr: null })
+  const selects = nodes.filter((n) => n.type === 'select')
+  assert.equal(selects.length, 2, 'the model select stays visible so the panel never dead-ends')
+  assert.deepEqual(selects[1].kids.filter((n) => n && n.type === 'option').map((n) => n.props.value), ['auto'], 'no probe -> only the auto choice')
+  assert.ok(nodes.some((n) => n.props.className === 'dw-snote' && n.kids.join('') === zh['config.tr.none']), 'hosted mode without ctx.llm says so')
+  const { React: R2, nodes: n2 } = collectReact()
+  const m2 = bootModule(R2)
+  renderSettings(m2, fakeT(zh, 'zh'), { tr: { llmReady: false, deeplReady: false, providers: ['auto', 'hosted', 'deepl-free'], models: [], current: { provider: 'auto', model: 'auto', timeoutMs: 60000 } }, inputs: { translateProvider: 'auto' } })
+  assert.ok(n2.some((n) => n.props.className === 'dw-snote' && n.kids.join('') === zh['config.tr.cache']), 'auto mode explains the default')
+  const { React: R3, nodes: n3 } = collectReact()
+  const m3 = bootModule(R3)
+  renderSettings(m3, fakeT(zh, 'zh'), { tr: { llmReady: false, deeplReady: false, providers: ['auto', 'hosted', 'deepl-free'], models: [], current: {} }, inputs: { translateProvider: 'deepl-free' } })
+  assert.ok(n3.some((n) => n.props.className === 'dw-snote' && n.kids.join('') === zh['config.tr.deeplOff']), 'missing DeepL key is spelled out with the fix')
+  const { React: R4, nodes: n4 } = collectReact()
+  const m4 = bootModule(R4)
+  renderSettings(m4, fakeT(dictPair().en, 'en'), { tr: null })
+  assert.ok(n4.some((n) => n.props.className === 'dw-snote' && n.kids.join('') === dictPair().en['config.tr.enNote']), 'English UI says the switch is a Chinese-UI feature')
+})
+
+test('BriefCard names the translator behind a Chinese local excerpt', () => {
+  const { React, nodes } = collectReact()
+  const module = bootModule(React)
+  const zh = dictPair().zh
+  module.__components.BriefCard({
+    t: (k) => zh[k] || k,
+    brief: { repo: 'acme/widgets', conclusion: 'Ky 是极简 HTTP 客户端。', sections: [] },
+    source: 'local-zh', note: null, provider: 'deepseek/deepseek-flash', onExit: () => {},
+  })
+  const src = nodes.find((n) => n.props.className === 'dw-brief-src')
+  assert.ok(src, 'source line rendered')
+  assert.equal(src.kids.join(''), zh['brief.src.local-zh'] + ' \u00b7 deepseek/deepseek-flash')
+  const { React: R2, nodes: n2 } = collectReact()
+  const m2 = bootModule(R2)
+  m2.__components.BriefCard({ t: (k) => zh[k] || k, brief: { repo: 'a/b', conclusion: 'C', sections: [] }, source: 'local', note: null, provider: null, onExit: () => {} })
+  const line = n2.find((n) => n.props.className === 'dw-brief-src')
+  assert.equal(line.kids.join(''), zh['brief.src.local'], 'no translator -> no trailing separator')
 })
 

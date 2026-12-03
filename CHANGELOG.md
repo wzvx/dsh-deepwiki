@@ -1,6 +1,18 @@
 # Changelog
 
+## 0.6.0 - 2026-12-03
+
+- 本地摘录跟随 DSH 界面语言：中文界面下「本地摘录」的正文不再只是中文标题 + 英文段落。新增 `translateProvider`（`auto` 不翻译（默认，保持 0.5.0 纯离线行为）/ `hosted` 宿主模型 / `deepl-free` DeepL 免费接口）、`translateModel`（`auto` 或 `provider/model`）、`translateTimeoutMs`（默认 60000，5000–300000）三项配置。摘录生成后把「一句话结论 + 各节正文」作为分段一次性送译，代码块、行内码、URL、路径、命令、标识符要求逐字保留，译文按段落就地回填。
+- 宿主模型走 `ctx.llm`（模型适配注册表，跟随 DSH 已配置的凭证与模型）：`index.js` 经既有的 `optionalService('llm')` 惰性取服务，不改 `inject`；`auto` 时在 provider/model 列表里优先挑小模型（`flash|lite|mini|turbo|nano|small|free|express|haiku` 命名匹配，否则取第一个）。DeepL 走 `api-free.deepl.com/v2/translations`，`DEEPL_API_KEY` 只从进程环境或 `DSH_HOME/.env`、`~/.dsh/.env` 读取（`lib/env.js`），绝不写进 profile 配置、绝不回显。
+- 译文缓存 `<cache>/<owner>__<repo>/brief.local-zh.json`：头信息绑定 `index.fetchedAt`，重新抓取即失效；命中缓存时逐段比对原文，摘录内容漂移就重译而不是错位呈现；`force` 跳过缓存重译。来源行新增 `local-zh`（已译中，附 `provider/model`）与 `local-cache`（中文译文缓存）两种标注。
+- 失败一律回退英文原文并在速览页说明原因，永不变空、永不卡死：`ctx.llm` 缺席 / 宿主没有已配置模型 / 指定模型不可用 / 流被中断或超时 / 上游返回错误 / DeepL 无密钥或 401·403·429 / 分段数不符 / 空段 / 译文代码块与原文不一致（`codeBlocksPreserved` 校验）。英文界面与 `auto` 完全不触发翻译。
+- 新增 `GET /deepwiki/api/llm-models`：面板 ⚙ 弹窗的翻译模型下拉数据源（`llmReady` / `models` / `deeplReady` / `current`），探测不到宿主模型时返回空列表而非报错。`POST /config` 现接受 `translateProvider` / `translateModel` / `translateTimeoutMs`，枚举与 `provider/model` 语法校验不过一律 400 `BAD_CONFIG`；`translateTimeoutMs` 另设硬边界，调用方漏传 `ranges` 也钳得住。
+- 面板：速览页顶部来源分段控件保留，本地摘录的加载文案分三种（摘录中 / 摘录并翻译中 / 官方问答生成中）；⚙ 弹窗新增「本地摘录中文翻译」区（翻译方式下拉 + 模型下拉 + 超时），模型不可用时给出中文说明而不是空白下拉；`runBrief` 超时按来源取 `translateTimeoutMs` / `askTimeoutMs`（顺带修掉原先误读 `meta.askTimeoutMs` 的死值）。zh/en 字典各新增 15 键并补齐 `brief.src.local-zh|local-cache`、`brief.loading.localTr`。
+- 测试：`test/translate.test.js`（新建 13 用例：分段标记协议、小模型挑选、流式增量聚合、finish 失败态、DeepL 请求形状与错误码、代码块保真）、`test/api.test.js` +12（首次翻译落盘、二次只读缓存、`force` 重译、过期与漂移缓存重译、五种失败 note、代码块漂移拒绝、`auto` 零调用、`en` 不翻译、`llm-models` 展平与降级、`config` 新键校验）、`test/client.test.js` +3（下拉选项来自探测结果、探测缺失时的说明、来源行渲染）、`test/panel.test.js` +2（真 `index.js` + 真 `lib/*` + 假模型流的端到端接线、无 `ctx.llm` 时优雅回退）。`npm test` 223 用例全绿，全程离线。
+- 面板 `local` 开关的 0.5.0 文案「不发任何请求」在启用翻译后不再成立，README 与 tooltip 已同步为「默认不发请求；启用翻译时另发一次」。
+
 ## 0.5.0 - 2026-12-03
+
 
 - 速览内容来源改为可切换：`POST /brief` 请求体新增 `source`（`official` | `local`，缺省与任何非法值都归一为 `official`，行为与 0.3/0.4 完全一致）。`local` 在 `lang` 判定之前直接返回本地摘录，零网络——连 `wiki.zh.md` 也不读，因为那份缓存本身就是上游产物；`official` 仍是「缓存 → 一次官方问答 → 失败回退本地摘录」。`force` 语义不变（跳过 `wiki.zh.md` 重打上游）
 - 面板速览页顶部新增「官方问答 / 本地摘录」分段控件（`.dw-seg` / `.dw-seg-btn`，`aria-pressed` 表达选中态，只用 `--dsw-alias-*` 设计令牌）：点击即写 `localStorage["dsh-deepwiki.briefSource"]` 并就地重跑速览，打开速览页时沿用上次选择；`localStorage` 缺失或被隐私模式拒绝时静默回落到 `official`（typeof 守卫 + try/catch 双层）。偏好不落 profile 配置——`lib/config-editor.js` 改插件自身条目会让宿主重启插件，为一个 UI 偏好代价过重。英文界面隐藏该控件：`lang=en` 时官方问答路径本就产出本地摘录（`buildZhPrompt` 是中文七段模板，`ask_wiki_question` 无语言开关），给出可点的开关等于给假选项

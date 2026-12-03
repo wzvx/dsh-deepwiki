@@ -18,7 +18,9 @@ import { fileURLToPath } from 'node:url';
 
 import { buildToolDefs } from './lib/tools.js';
 import { syncSkill } from './lib/skill-install.js';
-import { createHandler, ApiError, sendJson } from './lib/api.js';
+import { createHandler, ApiError, normalizeTranslateConfig, sendJson } from './lib/api.js';
+import { makeEnvReader } from './lib/env.js';
+import { TRANSLATE_DEFAULTS, TRANSLATE_PROVIDERS } from './lib/translate.js';
 
 // 'tools' only. Do NOT add 'log': no provider named 'log' exists in the host,
 // so declaring it parks activation in "pending (waiting for service: log)".
@@ -43,11 +45,19 @@ const SKILL_SRC = fileURLToPath(new URL('./skill/SKILL.md', import.meta.url));
 const API_PREFIX = '/deepwiki/api';
 
 // 与 parseNum 的钳位区间保持一致，面板据此画输入框。
-const CONFIG_DEFAULTS = { ttlDays: 7, pageMaxChars: 18000, askTimeoutMs: 90000 };
+const CONFIG_DEFAULTS = {
+  ttlDays: 7,
+  pageMaxChars: 18000,
+  askTimeoutMs: 90000,
+  translateProvider: TRANSLATE_DEFAULTS.provider,
+  translateModel: TRANSLATE_DEFAULTS.model,
+  translateTimeoutMs: 60000,
+};
 const CONFIG_RANGES = {
   ttlDays: [1, 90],
   pageMaxChars: [1000, 60000],
   askTimeoutMs: [5000, 300000],
+  translateTimeoutMs: [5000, 300000],
 };
 
 function parseNum(value, def, lo, hi) {
@@ -81,6 +91,15 @@ export function apply(ctx, config = {}) {
   const ttlDays = parseNum(cfg.ttlDays, 7, 1, 90);
   const pageMaxChars = parseNum(cfg.pageMaxChars, 18000, 1000, 60000);
   const askTimeoutMs = parseNum(cfg.askTimeoutMs, 90000, 5000, 300000);
+  // 翻译方式必须是枚举值，模型名交给 api.normalizeTranslateConfig 统一校验（非法值退回默认）；
+  // 这里只保证 getConfig() 出去的形状永远合法。
+  const translate = normalizeTranslateConfig({
+    translateProvider: TRANSLATE_PROVIDERS.includes(String(cfg.translateProvider ?? '').trim()) ? String(cfg.translateProvider).trim() : TRANSLATE_DEFAULTS.provider,
+    translateModel: cfg.translateModel,
+    translateTimeoutMs: parseNum(cfg.translateTimeoutMs, CONFIG_DEFAULTS.translateTimeoutMs, 5000, 300000),
+  });
+  // DeepL 密钥只在内存里读（进程环境 / .dsh/.env），绝不进 profile 配置、绝不回显。
+  const readEnv = makeEnvReader();
 
   // Best-effort logging via the Cordis built-in logger (house pattern). The
   // real ctx Proxy throws on non-injected prop reads — even `ctx.logger?.`
@@ -159,7 +178,18 @@ export function apply(ctx, config = {}) {
   const apiHandler = createHandler({
     cacheRoot: dataDir,
     version: VERSION,
-    getConfig: () => ({ ttlDays, pageMaxChars, askTimeoutMs }),
+    getConfig: () => ({
+      ttlDays,
+      pageMaxChars,
+      askTimeoutMs,
+      translateProvider: translate.provider,
+      translateModel: translate.model,
+      translateTimeoutMs: translate.timeoutMs,
+    }),
+    // ctx.llm 是宿主模型适配注册表：惰性取，插件没配模型时返回 undefined，
+    // 翻译路径自己回退英文原文（inject 里没有 'llm'，走 ctx.get 不必声明提供方）。
+    getLLM: () => optionalService('llm'),
+    readEnv,
     defaults: CONFIG_DEFAULTS,
     ranges: CONFIG_RANGES,
     saveConfig,
