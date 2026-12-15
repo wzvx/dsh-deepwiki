@@ -124,7 +124,6 @@
         .dw-italic { font-style:italic; }
         .dw-home-col { align-self:center; width:100%; max-width:770px; box-sizing:border-box; display:flex; flex-direction:column; flex:1 1 auto; min-height:0; }
         .dw-home-col > .dw-fetch-wrap { align-self:stretch; max-width:none; margin:auto 0 0; }
-        .dw-home-col > .dw-qa { margin-bottom:auto; }
         .dw-row-focus { background:color-mix(in srgb,var(--dsw-alias-brand-primary,#315cfa) 6%,transparent); }
         .dw-brief { margin-top:4px; }
         .dw-brief-head { display:flex; align-items:center; gap:8px; font-size:11.5px; font-weight:600; letter-spacing:.3px; color:var(--dsw-alias-label-secondary,#71717c); }
@@ -157,6 +156,19 @@
         .dw-md a { color:var(--dsw-alias-link,#315cfa); text-decoration:none; }
         .dw-qa { margin-top:14px; display:flex; flex-direction:column; gap:10px; }
         .dw-qa-clear { align-self:flex-end; }
+        .dw-brief-stack { display:flex; flex-direction:column; gap:14px; width:100%; box-sizing:border-box; padding-bottom:6px; }
+        /* 历史问答：正常文档流，贴在速览正文下方，跟着页面一起上下滚动 */
+        .dw-ask-hist { display:flex; flex-direction:column; gap:10px; width:100%; box-sizing:border-box; padding-top:14px; border-top:1px solid var(--dsw-alias-border-l2,#ececf2); }
+        .dw-ask-hist .dw-qa { margin-top:0; }
+        .dw-ask-hist .dw-qa-a { max-height:none; }
+        .dw-ask-head { display:flex; align-items:center; gap:8px; }
+        .dw-ask-title { font-size:10.5px; font-weight:600; letter-spacing:.06em; text-transform:uppercase; color:var(--dsw-alias-label-caption,#8b8b97); }
+        .dw-ask-count { font-size:10.5px; color:var(--dsw-alias-label-caption,#8b8b97); }
+        .dw-ask-hist .dw-qa-clear { align-self:auto; margin-left:auto; }
+        /* 提问框：复用主界面那条胶囊搜索栏（.dw-fetch + .dw-input + .dw-fetch-btn），只把外框 sticky 住 */
+        .dw-ask { position:sticky; bottom:12px; z-index:6; align-self:center; width:100%; max-width:770px; margin-top:2px; box-sizing:border-box; }
+        .dw-ask .dw-fetch { box-shadow:inset 0 1px 0 rgba(255,255,255,.22), 0 12px 28px -14px color-mix(in srgb,var(--dsw-alias-label-primary,#20202a) 42%,transparent); }
+        .dw-ask .dw-input { font-family:inherit; font-size:13px; }
         .dw-qa-item { border:1px solid var(--dsw-alias-border-l2,#ececf2); border-radius:12px; padding:10px 12px 12px; background:color-mix(in srgb,var(--dsw-alias-bg-base,#ffffff) 55%,transparent); }
         .dw-qa-q { font-size:12.5px; font-weight:600; color:var(--dsw-alias-label-primary,#20202a); }
         .dw-qa-src { margin-top:6px; font-size:10.5px; color:var(--dsw-alias-label-caption,#8b8b97); }
@@ -290,6 +302,10 @@
           'qa.source.local': '本地缓存回答（官方问答暂不可用）',
           'qa.evidence': '本地证据',
           'qa.clear': '清空问答',
+          'qa.followTitle': '继续追问',
+          'qa.count': '共 {n} 条',
+          'qa.followPlaceholder': '接着问这个仓库（Enter 发送）',
+          'qa.send': '发送',
           feedback: '反馈问题',
           developedBy: 'Developed by',
         }
@@ -412,6 +428,10 @@
           'qa.source.local': 'Answer from local cache (official Q&A unavailable)',
           'qa.evidence': 'Local evidence',
           'qa.clear': 'Clear thread',
+          'qa.followTitle': 'Ask follow-up',
+          'qa.count': '{n} asked',
+          'qa.followPlaceholder': 'Ask about this repo (Enter to send)',
+          'qa.send': 'Send',
           feedback: 'Feedback',
           developedBy: 'Developed by',
         }
@@ -619,6 +639,10 @@ function PanelFooter({ t }) {
         // lib/config-editor.js 改插件自身条目会让宿主重启本插件，为一个 UI 偏好太重。
         const BRIEF_SOURCE_KEY = 'dsh-deepwiki.briefSource'
         function normalizeBriefSource(v) { return v === 'local' || v === 'official' ? v : 'official' }
+        // 0.8.0：本地摘录（缓存页摘录 + 宿主模型提炼）还没完善，先整体从界面撤下：速览不再有
+        // 「本地摘录」来源选项，设置里也不再出现「本地摘录加工」。实现一行不删——把下面改成
+        // true（并恢复 test/client.test.js 里标了 skip 的用例）即可重新上架。
+        const LOCAL_EXCERPT_UI = false
         // 速览进行中的文案跟着「本地摘录的处理方式」走，别让用户对着转圈猜在等什么。
         function briefLoadingKey(source, aiProvider) {
           if (source !== 'local') return 'brief.loading'
@@ -643,6 +667,128 @@ function PanelFooter({ t }) {
             // 偏好是 best-effort：存不下也只是下次回到官方问答。
           }
         }
+        // ==== 追问历史（速览页悬浮追问框）====
+        // 需求：速览页里追问，切页/刷新回来历史还在，但不能比仓库缓存活得更久。所以历史
+        // 按仓库分桶存在 qaMemo + localStorage，有效期跟仓库缓存同一个 ttlDays（默认 7 天），
+        // 读写时顺手丢掉过期条目；仓库被删除/清理时整桶删掉。
+        const QA_STORE_PREFIX = 'dsh-deepwiki.qa.'
+        const QA_MAX = 40
+        const QA_TTL_DAYS = 7
+        const QA_DAY_MS = 86400000
+        const qaMemo = {}
+        const qaDrafts = {}
+        function qaStorage() {
+          try {
+            if (typeof localStorage === 'undefined' || !localStorage) return null
+            if (typeof localStorage.getItem !== 'function' || typeof localStorage.setItem !== 'function') return null
+            return localStorage
+          } catch {
+            return null
+          }
+        }
+        // 只留下能渲染的字段：pending 属于 UI 中间态，绝不落盘，否则刷新后卡在转圈。
+        function normalizeQaItem(item) {
+          if (!item || typeof item !== 'object') return null
+          const q = String(item.q || item.question || '').trim()
+          if (!q) return null
+          const out = { q: q }
+          if (item.id) out.id = String(item.id)
+          if (item.repo) out.repo = String(item.repo)
+          if (item.answer) out.answer = String(item.answer)
+          if (item.source) out.source = String(item.source)
+          if (Array.isArray(item.evidence)) {
+            out.evidence = item.evidence.map((e) => ({ n: (e && e.n) || 0, title: (e && e.title) || '', snippet: (e && e.snippet) || '' }))
+          }
+          if (item.note) out.note = String(item.note)
+          if (item.error) out.error = String(item.error)
+          if (item.ts) out.ts = Number(item.ts) || 0
+          return out
+        }
+        function qaOpts(opts) {
+          const days = Number(opts && opts.ttlDays)
+          const now = Number(opts && opts.now)
+          return { ttlDays: days > 0 ? days : QA_TTL_DAYS, now: now > 0 ? now : Date.now() }
+        }
+        // 和仓库缓存同一把尺子：ts 早于 ttlDays 天的条目直接丢。
+        function qaPrune(list, opts) {
+          const o = qaOpts(opts)
+          const cut = o.now - o.ttlDays * QA_DAY_MS
+          return (list || []).filter((it) => !it.ts || it.ts >= cut)
+        }
+        // 只写存储，不动 memo：调用方自己决定内存里留什么。
+        function qaPersist(repo, arr) {
+          const ls = qaStorage()
+          if (!ls) return
+          try {
+            if (arr.length) ls.setItem(QA_STORE_PREFIX + repo, JSON.stringify(arr))
+            else ls.removeItem(QA_STORE_PREFIX + repo)
+          } catch {
+            // 历史是 best-effort：存不下，本次会话里照样能看。
+          }
+        }
+        function readQaHistory(repo, opts) {
+          if (!repo) return []
+          const o = qaOpts(opts)
+          let list = qaMemo[repo]
+          let fromDisk = false
+          if (!list) {
+            list = []
+            const ls = qaStorage()
+            if (ls) {
+              try {
+                const raw = ls.getItem(QA_STORE_PREFIX + repo)
+                const arr = raw ? JSON.parse(raw) : null
+                if (Array.isArray(arr)) {
+                  list = arr.map(normalizeQaItem).filter(Boolean)
+                  fromDisk = true
+                }
+              } catch {
+                list = []
+              }
+            }
+          }
+          const kept = qaPrune(list, o).slice(-QA_MAX)
+          if (fromDisk && kept.length !== list.length) qaPersist(repo, kept)
+          qaMemo[repo] = kept
+          return kept.slice()
+        }
+        function writeQaHistory(repo, list, opts) {
+          if (!repo) return []
+          const arr = qaPrune((list || []).map(normalizeQaItem).filter(Boolean), opts).slice(-QA_MAX)
+          qaMemo[repo] = arr
+          qaPersist(repo, arr)
+          return arr.slice()
+        }
+        function qaPushPending(repo, item, opts) {
+          const list = readQaHistory(repo, opts).concat([item])
+          qaMemo[repo] = list
+          return list.slice()
+        }
+        function qaSettle(repo, id, settled, opts) {
+          const list = (qaMemo[repo] || readQaHistory(repo, opts)).map((it) => (it.id === id ? settled : it))
+          return writeQaHistory(repo, list, opts)
+        }
+        // 仓库被删除/清理时整桶清掉：历史不会比缓存活得更久。
+        function purgeQaHistory(repo, opts) {
+          if (repo) writeQaHistory(repo, [], opts)
+        }
+        function clearQaHistory() {
+          const ls = qaStorage()
+          if (ls && typeof ls.length === 'number' && typeof ls.key === 'function') {
+            try {
+              const keys = []
+              for (let i = 0; i < ls.length; i += 1) {
+                const k = ls.key(i)
+                if (k && k.indexOf(QA_STORE_PREFIX) === 0) keys.push(k)
+              }
+              keys.forEach((k) => ls.removeItem(k))
+            } catch {
+              // best-effort
+            }
+          }
+          Object.keys(qaMemo).forEach((k) => { delete qaMemo[k] })
+        }
+
         // 唯一决定 /brief 请求体的地方。en 保留 'official'：lib/api.js 对 en 本来就走本地
         // 摘录（中文七段模板写死），客户端伪造 mode 只会掩盖意图，面板在 en 下直接隐藏控件。
         function briefRequestBody(repo, lang, force, source) {
@@ -750,7 +896,8 @@ function PanelFooter({ t }) {
         function BriefCard({ t, brief, onExit, compact, source, note, provider, sources, mode, onMode }) {
           if (!brief) return null
           // en 面板没有可切换的东西（官方问答只产中文）→ 隐藏分段控件，别给假选项。
-          const showSeg = Boolean(onMode) && t.lang !== 'en'
+          // 本地摘录撤下期间同理：没有可切的东西就不给控件。
+          const showSeg = LOCAL_EXCERPT_UI && Boolean(onMode) && t.lang !== 'en'
           return h('div', { className: 'dw-brief' },
             compact ? null : h('div', { className: 'dw-brief-head' },
               h('span', null, t('brief.title')),
@@ -779,6 +926,76 @@ function PanelFooter({ t }) {
         }
 
 
+        // 追问条目：主界面的问答线程和速览页底共用同一套展示（问题 / 来源 / 证据 / 错误）。
+        function qaItemEl(t, item, i) {
+          const q = item.q || item.question || ''
+          return h('div', { key: item.id || 'qa' + i, className: 'dw-qa-item' },
+            h('div', { className: 'dw-qa-q' }, q),
+            item.pending ? h('div', { className: 'dw-qa-a' }, h('i', { className: 'dw-spin' }), ' ' + t('qa.asking')) : null,
+            item.error ? h('div', { className: 'dw-qa-note' }, item.error) : null,
+            !item.pending && !item.error ? h('div', { className: 'dw-qa-src' }, t('qa.source.' + (item.source || 'local'))) : null,
+            !item.pending && !item.error && item.answer ? h('div', { className: 'dw-qa-a dw-md' }, mdBlocks(item.answer)) : null,
+            !item.pending && !item.error && item.evidence && item.evidence.length
+              ? h('div', { className: 'dw-qa-ev' },
+                  h('div', { className: 'dw-qa-ev-t' }, t('qa.evidence')),
+                  item.evidence.map((e, j) => h('div', { className: 'dw-qa-ev-item', key: 'e' + j },
+                    h('span', { className: 'dw-qa-ev-n' }, 'p' + e.n + ' ' + e.title), '\n' + e.snippet)))
+              : null,
+            item.note ? h('div', { className: 'dw-qa-note' }, item.note) : null)
+        }
+
+        // 历史问答：贴在速览正文下面、跟页面一起滚动（不再浮起来）。历史来自 qaFor
+        // （qaMemo + localStorage，和仓库同有效期），所以切页卸载后回来还在。
+        function BriefAskHistory({ t, items, onClear }) {
+          if (!items || !items.length) return null
+          return h('section', { className: 'dw-ask-hist', 'aria-label': t('qa.followTitle') },
+            h('div', { className: 'dw-ask-head' },
+              h('span', { className: 'dw-ask-title' }, t('qa.followTitle')),
+              h('span', { className: 'dw-ask-count' }, t('qa.count', { n: items.length })),
+              h('button', { className: 'dw-link dw-qa-clear', onClick: onClear }, t('qa.clear'))),
+            h('div', { className: 'dw-qa' }, items.map((item, i) => qaItemEl(t, item, i))))
+        }
+
+        // 提问框：sticky 在面板底部的输入行（历史在上面正常流里）。未发送的草稿按仓库存在 qaDrafts 里。
+        function BriefAsk({ t, repo, busy, onAsk }) {
+          const [draft, setDraft] = useState(qaDrafts[repo] || '')
+          const update = (v) => {
+            qaDrafts[repo] = v
+            setDraft(v)
+          }
+          const send = () => {
+            const q = String(draft || '').trim()
+            if (!q || busy) return
+            update('')
+            onAsk(q)
+          }
+          // 和主界面同一条胶囊搜索栏：.dw-fetch + .dw-input + 圆形 .dw-fetch-btn（箭头图标）。
+          return h('div', { className: 'dw-ask', role: 'group', 'aria-label': t('qa.followTitle') },
+            h('div', { className: 'dw-fetch', id: 'dsh-dw-ask' },
+              h('input', {
+                className: 'dw-input',
+                value: draft,
+                placeholder: t('qa.followPlaceholder'),
+                onChange: (e) => update(e.target.value),
+                onKeyDown: (e) => {
+                  if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); send() }
+                },
+              }),
+              h('span', {
+                role: 'button',
+                tabIndex: busy ? -1 : 0,
+                className: 'dw-fetch-btn',
+                'aria-disabled': busy ? 'true' : 'false',
+                title: t('qa.send'),
+                'aria-label': t('qa.send'),
+                onClick: send,
+                onKeyDown: (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); send() } },
+              }, busy
+                ? h('i', { className: 'dw-spin dw-spin-inv' })
+                : h('svg', { viewBox: '0 0 16 16', width: 17, height: 17, fill: 'none', stroke: 'currentColor', strokeWidth: 1.8, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true },
+                    h('path', { d: 'M8 12.5v-9' }), h('path', { d: 'M4.2 7.8 8 4l3.8 3.8' })))))
+        }
+
         function Panel({ t }) {
           const [repos, setRepos] = useState(null)
           const [meta, setMeta] = useState({})
@@ -792,11 +1009,22 @@ function PanelFooter({ t }) {
           const [focus, setFocus] = useState(null)
           const [brief, setBrief] = useState(null) // {repo, loading, data, error}
           const [briefOpen, setBriefOpen] = useState(null)
-          const [briefSource, setBriefSource] = useState(readBriefSource()) // 'official' | 'local'，浏览器偏好
+          // 本地摘录撤下期间固定官方问答，不再读浏览器偏好（偏好本身保留在 localStorage）。
+          const [briefSource, setBriefSource] = useState(LOCAL_EXCERPT_UI ? readBriefSource() : 'official')
           const [trInfo, setTrInfo] = useState(null) // GET /llm-models → {llmReady, models, deeplReady, current}
-          const [qa, setQa] = useState([])
-          const [adopted, setAdopted] = useState(false)
+          // 追问历史只按仓库存一份真账本（qaMemo + localStorage），state 只是渲染镜像；有效期
+          // 跟仓库缓存共用 ttlDays，过期条目读写时自动丢掉。
           const ttl = (config && config.current && config.current.ttlDays) || 7
+          const qaOpts = { ttlDays: ttl }
+          const [qaMap, setQaMap] = useState({})
+          const qaFor = (repo) => (repo ? qaMap[repo] || readQaHistory(repo, qaOpts) : [])
+          const setQaFor = (repo, list) => { if (repo) setQaMap((prev) => ({ ...prev, [repo]: list })) }
+          // 仓库没了，历史也跟着没：内存镜像和存储一起清。
+          const dropQa = (repo) => {
+            purgeQaHistory(repo, qaOpts)
+            setQaMap((prev) => { const next = Object.assign({}, prev); delete next[repo]; return next })
+          }
+          const [adopted, setAdopted] = useState(false)
 
           const loadAll = useCallback(async () => {
             try {
@@ -843,7 +1071,7 @@ function PanelFooter({ t }) {
             const set = (sel, v, cp) => { document.querySelectorAll(sel).forEach((el) => { el.style.setProperty('border-radius', v, 'important'); el.style.setProperty('clip-path', cp, 'important') }) }
             set('.dw-fetch', '999px', 'inset(0 round 999px)')
             set('.dw-fetch-btn', '50%', 'circle(50% at 50% 50%)')
-          }, [repos, busy, view, settingsOpen, inputs.repo, msg, focus, brief, qa])
+          }, [repos, busy, view, settingsOpen, inputs.repo, msg, focus, brief, qaMap])
 
           const setB = (key, val) => setBusy((prev) => {
             const next = { ...prev }
@@ -917,20 +1145,27 @@ function PanelFooter({ t }) {
             if (repo) runBrief(repo, false, mode)
           }
 
-          const focusRepo = (repo) => { setFocus(repo); setQa([]) }
-          const leaveFocus = () => { setFocus(null); setQa([]) }
+          // 切焦点/离开焦点都不再清空线程：每个仓库的历史留在 qaFor 里，回来接着看。
+          const focusRepo = (repo) => { setFocus(repo) }
+          const leaveFocus = () => { setFocus(null) }
 
-          const runAsk = async (question) => {
-            const repo = focus
+          const clearQa = (repo) => setQaFor(repo, writeQaHistory(repo, [], qaOpts))
+
+          // askRepo 让速览页底也能追问：那里 ask 的是正在看的速览仓库，不是主界面的 focus。
+          const runAsk = async (question, askRepo) => {
+            const repo = askRepo || focus
             if (!repo) return
+            const q = String(question || '').trim()
+            if (!q) return
+            const id = 'q' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6)
             setInputs((p) => ({ ...p, repo: '' }))
-            setQa((prev) => prev.concat({ q: question, repo, pending: true }))
+            setQaFor(repo, qaPushPending(repo, { id: id, q: q, repo: repo, pending: true, ts: Date.now() }, qaOpts))
             setB('ask', true)
             try {
               const r = await api('/ask', { body: { repo, question }, timeoutMs: (Number(meta.askTimeoutMs) || 90000) + 25000 })
-              setQa((prev) => prev.slice(0, prev.length - 1).concat(r))
+              setQaFor(repo, qaSettle(repo, id, Object.assign({ id: id, q: q, repo: repo }, r, { pending: false, ts: Date.now() }), qaOpts))
             } catch (err) {
-              setQa((prev) => prev.slice(0, prev.length - 1).concat({ q: question, repo, error: apiErrorText(err, t) }))
+              setQaFor(repo, qaSettle(repo, id, { id: id, q: q, repo: repo, error: apiErrorText(err, t), ts: Date.now() }, qaOpts))
             } finally {
               setB('ask', false)
             }
@@ -944,28 +1179,17 @@ function PanelFooter({ t }) {
             const q = String(inputs.repo || '').trim()
             if (!q) return
             if (!focus) { setMsg({ kind: 'error', text: t('qa.noRepo') }); return }
-            runAsk(q)
+            // 主界面不再展示问答线程：追问落到速览页底部的悬浮框，答复和后续追问都在那里看。
+            openBrief(focus)
+            runAsk(q, focus)
           }
-
-          const qaItem = (item, i) => h('div', { key: 'qa' + i, className: 'dw-qa-item' },
-            h('div', { className: 'dw-qa-q' }, item.q),
-            item.pending ? h('div', { className: 'dw-qa-a' }, h('i', { className: 'dw-spin' }), ' ' + t('qa.asking')) : null,
-            item.error ? h('div', { className: 'dw-qa-note' }, item.error) : null,
-            !item.pending && !item.error ? h('div', { className: 'dw-qa-src' }, t('qa.source.' + (item.source || 'local'))) : null,
-            !item.pending && !item.error && item.answer ? h('div', { className: 'dw-qa-a dw-md' }, mdBlocks(item.answer)) : null,
-            !item.pending && !item.error && item.evidence && item.evidence.length
-              ? h('div', { className: 'dw-qa-ev' },
-                  h('div', { className: 'dw-qa-ev-t' }, t('qa.evidence')),
-                  item.evidence.map((e, j) => h('div', { className: 'dw-qa-ev-item', key: 'e' + j },
-                    h('span', { className: 'dw-qa-ev-n' }, 'p' + e.n + ' ' + e.title), '\n' + e.snippet)))
-              : null,
-            item.note ? h('div', { className: 'dw-qa-note' }, item.note) : null)
 
           const runDelete = async (repo) => {
             setB(repo, true)
             try {
               await api('/delete', { body: { repo } })
               setMsg({ kind: 'info', text: t('act.delete') + ': ' + repo })
+              dropQa(repo)
               await loadAll()
             } catch (err) {
               setMsg({ kind: 'error', text: apiErrorText(err, t) })
@@ -980,6 +1204,8 @@ function PanelFooter({ t }) {
             try {
               const r = await api('/cleanup', { body: { mode } })
               setMsg({ kind: 'info', text: t('cleanup.result', { removed: (r.removed && r.removed.length) || 0, kept: r.kept }) })
+              if (mode === 'all') { clearQaHistory(); setQaMap({}) }
+              else (r.removed || []).forEach((name) => dropQa(name))
               await loadAll()
             } catch (err) {
               setMsg({ kind: 'error', text: apiErrorText(err, t) })
@@ -1087,7 +1313,10 @@ function PanelFooter({ t }) {
                     ? h('div', { className: 'dw-brief-loading' }, h('i', { className: 'dw-spin' }), h('span', null, t(briefLoadingKey(briefSource, ((config && config.current) || {}).aiProvider || ((trInfo && trInfo.ai) || {}).provider))))
                     : brief.error
                       ? h('div', { className: 'dw-msg dw-msg-error' }, brief.error)
-                      : h(BriefCard, { t, brief: brief.data.brief, source: brief.data.source, note: brief.data.note, provider: brief.data.provider, sources: brief.data.sources, mode: briefSource, onMode: chooseBriefSource, onExit: closeBrief }))
+                      : h('div', { className: 'dw-brief-stack' },
+                          h(BriefCard, { t, brief: brief.data.brief, source: brief.data.source, note: brief.data.note, provider: brief.data.provider, sources: brief.data.sources, mode: briefSource, onMode: chooseBriefSource, onExit: closeBrief }),
+                          h(BriefAskHistory, { t, items: qaFor(briefOpen), onClear: () => clearQa(briefOpen) }),
+                          h(BriefAsk, { t, repo: briefOpen, busy: !!busy.ask, onAsk: (q) => runAsk(q, briefOpen) })))
               : view === 'all'
               ? (repos !== null && repos.length === 0
                   ? h('div', { className: 'dw-empty' }, h(DeepWikiIcon), h('div', null, t('table.empty')))
@@ -1111,10 +1340,7 @@ function PanelFooter({ t }) {
                         ? h('i', { className: 'dw-spin dw-spin-inv' })
                         : h('svg', { viewBox: '0 0 16 16', width: 17, height: 17, fill: 'none', stroke: 'currentColor', strokeWidth: 1.8, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true },
                             h('path', { d: 'M8 12.5v-9' }), h('path', { d: 'M4.2 7.8 8 4l3.8 3.8' }))))),
-                  focus && qa.length
-                    ? h('div', { className: 'dw-qa', key: 'qa' },
-                        [h('button', { className: 'dw-link dw-qa-clear', key: 'clear', onClick: () => setQa([]) }, t('qa.clear'))].concat(qa.map(qaItem)))
-                    : repos !== null && repos.length === 0
+                  repos !== null && repos.length === 0
                     ? h('div', { className: 'dw-empty', key: 'empty' }, h(DeepWikiIcon), h('div', null, t('table.empty')))
                     : repos === null
                       ? h('div', { className: 'dw-list', key: 'list' }, [0, 1, 2].map(skelRow))
@@ -1197,11 +1423,14 @@ function PanelFooter({ t }) {
                 field('ttlDays', t('config.ttl')),
                 field('pageMaxChars', t('config.pageMax')),
                 field('askTimeoutMs', t('config.ask')),
-                h('div', { className: 'dw-sep' }),
-                h('div', { className: 'dw-sec-title' }, t('config.tr')),
-                selectField(trKey, t('config.trHow'), trNote, trProviders.map((p) => ({ value: p, label: trLabel[p] || p }))),
-                showModel ? selectField(modelKey, t('config.trModel'), tr && tr.llmReady ? t('config.tr.ok', { n: trModels.length }) : t('config.trModel.tip'), [{ value: 'auto', label: t('config.trModel.auto') }].concat(trModels.map((m) => ({ value: m.provider + '/' + m.model, label: m.provider + '/' + m.modelName })))) : null,
-                showTimeout ? field(timeoutKey, t('config.trTimeout')) : null,
+                // 「本地摘录加工」随 LOCAL_EXCERPT_UI 一起撤下；保存逻辑与字段都留着，只是不渲染。
+                ...(LOCAL_EXCERPT_UI ? [
+                  h('div', { className: 'dw-sep' }),
+                  h('div', { className: 'dw-sec-title' }, t('config.tr')),
+                  selectField(trKey, t('config.trHow'), trNote, trProviders.map((p) => ({ value: p, label: trLabel[p] || p }))),
+                  showModel ? selectField(modelKey, t('config.trModel'), tr && tr.llmReady ? t('config.tr.ok', { n: trModels.length }) : t('config.trModel.tip'), [{ value: 'auto', label: t('config.trModel.auto') }].concat(trModels.map((m) => ({ value: m.provider + '/' + m.model, label: m.provider + '/' + m.modelName })))) : null,
+                  showTimeout ? field(timeoutKey, t('config.trTimeout')) : null,
+                ] : []),
                 h('div', { className: 'dw-dfoot' },
                   h('button', { className: 'dw-primary', disabled: !!busy.config || !config, onClick: saveConfig },
                     busy.config ? h('span', null, h('i', { className: 'dw-spin dw-spin-inv' }), t('config.save')) : t('config.save'))),
@@ -1245,8 +1474,8 @@ function PanelFooter({ t }) {
         return {
           inject: ['slots', 'locale'],
           dictionaries: { zh: ZH, en: EN },
-          __components: { SettingsModal: SettingsModal, PanelFooter: PanelFooter, BriefCard: BriefCard },
-          __internals: { parseRepo: parseRepo, mdBlocks: mdBlocks, mdInline: mdInline, normalizeBriefData: normalizeBriefData, BRIEF_SOURCE_KEY: BRIEF_SOURCE_KEY, normalizeBriefSource: normalizeBriefSource, briefLoadingKey: briefLoadingKey, readBriefSource: readBriefSource, writeBriefSource: writeBriefSource, briefRequestBody: briefRequestBody },
+          __components: { SettingsModal: SettingsModal, PanelFooter: PanelFooter, BriefCard: BriefCard, BriefAsk: BriefAsk, BriefAskHistory: BriefAskHistory },
+          __internals: { parseRepo: parseRepo, mdBlocks: mdBlocks, mdInline: mdInline, normalizeBriefData: normalizeBriefData, BRIEF_SOURCE_KEY: BRIEF_SOURCE_KEY, LOCAL_EXCERPT_UI: LOCAL_EXCERPT_UI, normalizeBriefSource: normalizeBriefSource, briefLoadingKey: briefLoadingKey, readBriefSource: readBriefSource, writeBriefSource: writeBriefSource, briefRequestBody: briefRequestBody, QA_STORE_PREFIX: QA_STORE_PREFIX, QA_MAX: QA_MAX, QA_TTL_DAYS: QA_TTL_DAYS, readQaHistory: readQaHistory, writeQaHistory: writeQaHistory, purgeQaHistory: purgeQaHistory, clearQaHistory: clearQaHistory, normalizeQaItem: normalizeQaItem, qaDrafts: qaDrafts },
           apply(ctx) {
             // Re-activation (plugin toggle) can hand us a ctx whose services
             // are not mounted yet: ctx.effect may be absent and reading

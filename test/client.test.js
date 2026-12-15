@@ -7,6 +7,9 @@ import vm from 'node:vm'
 
 const here = path.dirname(fileURLToPath(import.meta.url))
 const clientSrc = readFileSync(path.join(here, '..', 'client.js'), 'utf8')
+// 0.8.0：本地摘录暂时撤出界面（功能保留）。标 [LOCAL_EXCERPT_UI_ON] 的用例在功能重新上架
+// （client.js 里 LOCAL_EXCERPT_UI = true）后自动启用；撤下期间由同名的 hidden 用例兜底。
+const LOCAL_EXCERPT_UI_ON = /const LOCAL_EXCERPT_UI = true\b/.test(clientSrc)
 
 function grab(name) {
   const marker = 'const ' + name + ' = {'
@@ -272,10 +275,10 @@ test('panel renders quiet catalog: brand header, fetch bar, skeleton rows, off-c
   assert.match(clientSrc, /\.dw-home-col \{[^}]*flex:1 1 auto/, 'home column fills the remaining viewport height')
   assert.match(clientSrc, /\.dw-home-col > \.dw-fetch-wrap \{[^}]*margin:auto 0 0/, 'top auto margin centers the search box with the list right below it')
   assert.doesNotMatch(clientSrc, /\.dw-home-col > \.dw-sec-label \{[^}]*margin-top:auto/, 'recent list is not pinned to the viewport bottom')
-  assert.match(clientSrc, /\.dw-home-col > \.dw-qa \{[^}]*margin-bottom:auto/, 'qa thread takes the bottom auto margin when visible')
-  // While an answer thread is on screen the recent list must be hidden (same
-  // ternary chain), and clicking 清空问答 (setQa([])) brings it back.
-  assert.match(clientSrc, /focus && qa\.length\s*\?\s*h\('div', \{ className: 'dw-qa'[\s\S]{0,400}?: repos !== null && repos\.length === 0/, 'recent group and qa thread are mutually exclusive branches')
+  // 0.9.0: 追问历史只在速览页的悬浮框里，主界面不再开线程。
+  assert.doesNotMatch(clientSrc, /\.dw-home-col > \.dw-qa \{/, 'home column no longer hosts a QA thread')
+  assert.doesNotMatch(clientSrc, /focus && qa\.length/, 'no QA branch left in the home ternary chain')
+  assert.match(clientSrc, /openBrief\(focus\)\s*\n\s*runAsk\(q, focus\)/, 'a question typed on home opens the brief so the answer is visible there')
   assert.doesNotMatch(clientSrc, /className: 'dw-list dw-list-skel'/, 'skeleton list is a plain dw-list (base bottom-auto applies)')
   assert.ok(!nodes.some((n) => n.props.className === 'dw-foot'), 'footer not on main screen')
   assert.ok(!nodes.some((n) => n.type === 'img' && String(n.props.src).includes('wzvx.png')), 'no avatar on main screen')
@@ -523,7 +526,27 @@ test('briefRequestBody normalizes the toggle before it reaches /brief', () => {
   assert.equal(b('acme/widgets', 'en', false, 'official').source, 'official', 'en is answered locally by the server; the client must not fake the mode')
 })
 
-test('BriefCard renders the source segmented control with the active mode pressed', () => {
+test('BriefCard hides the 本地摘录 source toggle while the feature is parked', { skip: LOCAL_EXCERPT_UI_ON }, () => {
+  const { React, nodes } = collectReact()
+  const module = bootModule(React)
+  assert.equal(module.__internals.LOCAL_EXCERPT_UI, false, 'UI flag is off')
+  const zh = dictPair().zh
+  const clicked = []
+  module.__components.BriefCard({
+    t: (k) => zh[k] || k,
+    brief: { repo: 'acme/widgets', conclusion: 'C', sections: [] },
+    source: 'zh', note: null, mode: 'official', onMode: (v) => clicked.push(v), onExit: () => {},
+  })
+  assert.equal(nodes.filter((n) => n.props.className === 'dw-seg').length, 0, 'no 速览来源 control on the page')
+  assert.equal(nodes.filter((n) => n.props.className === 'dw-seg-btn').length, 0, 'so no 本地摘录 button either')
+  assert.deepEqual(clicked, [], 'nothing for the user to switch to')
+  // 功能先不删：来源归一化、加载文案与本地分支都还在，只是页面不再暴露入口。
+  assert.equal(module.__internals.normalizeBriefSource('local'), 'local')
+  assert.equal(module.__internals.briefLoadingKey('local', 'ai'), 'brief.loading.localAi')
+  assert.ok(clientSrc.includes("onMode('local')"), 'the local choice branch stays in the code')
+})
+
+test('BriefCard renders the source segmented control with the active mode pressed [LOCAL_EXCERPT_UI_ON]', { skip: !LOCAL_EXCERPT_UI_ON }, () => {
   const { React, nodes } = collectReact()
   const module = bootModule(React)
   const zh = dictPair().zh
@@ -576,7 +599,7 @@ test('panel wiring: choice is read on open, written on switch, and the styles st
   assert.ok(clientSrc.includes("const legacyTr = !(tr && Array.isArray(tr.aiProviders))"), 'a 0.6 backend without ai* still renders the old choices')
   assert.ok(clientSrc.includes('field(timeoutKey, t(' ), 'the timeout that applies to the chosen mode is editable')
   assert.match(clientSrc, /\.dw-ssel \{[^}]*min\(230px,46%\)/, 'select keeps the token-driven field geometry')
-  assert.ok(clientSrc.includes('const [briefSource, setBriefSource] = useState(readBriefSource())'), 'panel seed reads the stored preference')
+  assert.ok(clientSrc.includes("const [briefSource, setBriefSource] = useState(LOCAL_EXCERPT_UI ? readBriefSource() : 'official')"), 'panel seed reads the stored preference only while the local entry is on the page')
   assert.ok(clientSrc.includes('setBriefSource(mode)') && clientSrc.includes('writeBriefSource(mode)'), 'switching updates state and persists it in one step')
   assert.ok(clientSrc.includes('runBrief(repo, false, briefSource)'), 'opening the brief applies the stored preference')
   assert.ok(clientSrc.indexOf('writeBriefSource(mode)') < clientSrc.indexOf('const chooseBriefSource') + 900, 'persistence happens inside the chooser, not somewhere unreachable')
@@ -605,6 +628,155 @@ const AI_PROBE = (over = {}) => ({
   ...over,
 });
 
+test('0.8.0 dictionaries carry the follow-up ask keys in both languages', () => {
+  const { zh, en } = dictPair()
+  for (const k of ['qa.followTitle', 'qa.followPlaceholder', 'qa.count', 'qa.send']) {
+    assert.ok(zh[k], 'zh ' + k)
+    assert.ok(en[k], 'en ' + k)
+  }
+  assert.match(zh['qa.followPlaceholder'], /Enter/, 'the placeholder teaches the Enter shortcut')
+  assert.match(en['qa.followPlaceholder'], /Enter to send/, 'EN teaches the Enter shortcut too')
+})
+
+function memoryStorage() {
+  const map = new Map()
+  return {
+    localStorage: {
+      getItem: (k) => (map.has(k) ? map.get(k) : null),
+      setItem: (k, v) => { map.set(k, String(v)) },
+      removeItem: (k) => { map.delete(k) },
+      get length() { return map.size },
+      key: (i) => Array.from(map.keys())[i] ?? null,
+    },
+    map,
+  }
+}
+
+test('follow-up history is stored per repo in localStorage and survives a panel remount', () => {
+  const { React } = collectReact()
+  const { localStorage, map } = memoryStorage()
+  const m1 = bootModule(React, { localStorage })
+  const { QA_STORE_PREFIX, QA_MAX } = m1.__internals
+  m1.__internals.writeQaHistory('a/b', [
+    { id: 'q1', q: '怎么缓存？', answer: '写盘', source: 'local', repo: 'a/b', pending: true },
+    { q: '第二个问题', error: 'boom', repo: 'a/b' },
+  ])
+  assert.ok(map.has(QA_STORE_PREFIX + 'a/b'), 'per-repo key in storage')
+  assert.equal(m1.__internals.readQaHistory('c/d').length, 0, 'a different repo starts empty')
+  // 切页会卸载组件：新模块实例只能靠 localStorage 把线程读回来
+  const m2 = bootModule(React, { localStorage })
+  const back = m2.__internals.readQaHistory('a/b')
+  assert.equal(back.length, 2)
+  assert.equal(back[0].q, '怎么缓存？')
+  assert.equal(back[0].answer, '写盘')
+  assert.ok(!('pending' in back[0]), 'pending is a UI-only state and never hits storage')
+  assert.equal(back[1].error, 'boom')
+  const many = []
+  for (let i = 0; i < QA_MAX + 5; i += 1) many.push({ q: 'q' + i })
+  m1.__internals.writeQaHistory('a/b', many)
+  assert.equal(m1.__internals.readQaHistory('a/b').length, QA_MAX, 'history is capped')
+  m1.__internals.writeQaHistory('a/b', [])
+  assert.ok(!map.has(QA_STORE_PREFIX + 'a/b'), 'clearing drops the storage key too')
+})
+
+test('follow-up storage survives missing/hostile localStorage and junk payloads', () => {
+  const { React } = collectReact()
+  const bare = bootModule(React)
+  assert.equal(bare.__internals.readQaHistory('a/b').length, 0, 'no localStorage in the realm -> empty, no throw')
+  bare.__internals.writeQaHistory('a/b', [{ q: 'x' }])
+  assert.equal(bare.__internals.readQaHistory('a/b').length, 1, 'the in-session memo still works without storage')
+  const hostile = bootModule(React, {
+    localStorage: { getItem() { throw new Error('blocked') }, setItem() { throw new Error('blocked') }, removeItem() { throw new Error('blocked') } },
+  })
+  assert.equal(hostile.__internals.readQaHistory('a/b').length, 0, 'privacy mode is not a crash')
+  hostile.__internals.writeQaHistory('a/b', [{ q: 'x' }])
+  assert.equal(hostile.__internals.readQaHistory('a/b').length, 1, 'writes degrade to the memo')
+  const junk = bootModule(React, {
+    localStorage: { getItem: () => '{not json', setItem() {}, removeItem() {} },
+  })
+  assert.equal(junk.__internals.readQaHistory('a/b').length, 0, 'junk in storage is ignored, not fatal')
+  assert.equal(junk.__internals.normalizeQaItem({ answer: 'no question' }), null, 'entries without a question are dropped')
+})
+
+test('follow-up history expires with the same TTL as the repo cache', () => {
+  const { React } = collectReact()
+  const { localStorage } = memoryStorage()
+  const m = bootModule(React, { localStorage })
+  const DAY = 86400000
+  const now = Date.parse('2026-01-20T00:00:00Z')
+  const key = m.__internals.QA_STORE_PREFIX + 'a/b'
+  localStorage.setItem(key, JSON.stringify([
+    { q: '旧问题', ts: now - 8 * DAY },
+    { q: '边界问题', ts: now - 7 * DAY },
+    { q: '新问题', ts: now - DAY },
+  ]))
+  const kept = m.__internals.readQaHistory('a/b', { ttlDays: 7, now })
+  assert.equal(kept.length, 2, 'entries older than the cache TTL are dropped, the boundary is kept')
+  assert.equal(kept.map((i) => i.q).join('|'), '边界问题|新问题')
+  assert.equal(JSON.parse(localStorage.getItem(key)).length, 2, 'the pruned list is written back')
+  // 缓存有效期可配，历史跟着同一个 ttlDays 走。
+  localStorage.setItem(key, JSON.stringify([{ q: '三天前', ts: now - 3 * DAY }]))
+  const m2 = bootModule(React, { localStorage })
+  assert.equal(m2.__internals.readQaHistory('a/b', { ttlDays: 1, now }).length, 0, 'a 1-day cache TTL expires a 3-day-old question')
+  // 仓库删除/清理时整桶删；全清连存储键一起删。
+  m2.__internals.writeQaHistory('a/b', [{ q: '在', ts: now }], { ttlDays: 7, now })
+  m2.__internals.writeQaHistory('c/d', [{ q: '在', ts: now }], { ttlDays: 7, now })
+  m2.__internals.purgeQaHistory('a/b', { ttlDays: 7, now })
+  assert.ok(!localStorage.getItem(key), 'deleting one repo drops only its bucket')
+  assert.ok(localStorage.getItem(m2.__internals.QA_STORE_PREFIX + 'c/d'), 'other buckets are untouched')
+  m2.__internals.clearQaHistory()
+  assert.ok(!localStorage.getItem(m2.__internals.QA_STORE_PREFIX + 'c/d'), 'cleanup all drops every bucket')
+})
+
+test('history renders inline under the brief and the sticky composer sends on Enter', () => {
+  const { React, nodes } = collectReact()
+  const { localStorage } = memoryStorage()
+  const module = bootModule(React, { localStorage })
+  const t = fakeT(dictPair().zh, 'zh')
+  module.__internals.writeQaHistory('a/b', [
+    { id: 'q1', q: '怎么缓存？', answer: '**写盘**', source: 'local', evidence: [{ n: 2, title: 'Cache', snippet: 'disk' }] },
+  ])
+  const asked = []
+  const render = () => module.__components.BriefAsk({ t, repo: 'a/b', busy: false, onAsk: (q) => asked.push(q) })
+  // 历史是正常流里的一段，不属于悬浮的输入框
+  nodes.length = 0
+  module.__components.BriefAskHistory({ t, items: module.__internals.readQaHistory('a/b'), onClear: () => {} })
+  assert.ok(nodes.some((n) => n.props.className === 'dw-ask-hist'), 'history block renders inline')
+  assert.ok(!nodes.some((n) => n.props.className === 'dw-ask'), 'the composer is not part of the history block')
+  assert.ok(nodes.some((n) => n.props.className === 'dw-qa-item'), 'previous Q&A stays on screen')
+  assert.ok(nodes.some((n) => (n.kids || []).includes('怎么缓存？')), 'the stored question renders')
+  assert.ok(nodes.some((n) => n.props.className === 'dw-ask-count' && (n.kids || []).includes('共 1 条')), 'the history head counts the cached questions')
+  nodes.length = 0
+  render()
+  assert.ok(nodes.some((n) => n.props.className === 'dw-ask'), 'composer renders')
+  assert.ok(!nodes.some((n) => n.props.className === 'dw-qa-item'), 'composer holds only the input row')
+  // 输入框和主界面同一条胶囊搜索栏：.dw-fetch 容器 + .dw-input + 圆形 .dw-fetch-btn
+  assert.ok(nodes.some((n) => n.props.className === 'dw-fetch' && n.props.id === 'dsh-dw-ask'), 'composer reuses the home fetch bar shell')
+  assert.ok(nodes.some((n) => n.props.className === 'dw-fetch-btn'), 'round arrow button like the home screen')
+  const input = () => nodes.filter((n) => n.type === 'input').pop()
+  assert.ok(input(), 'question input present')
+  assert.equal(input().props.className, 'dw-input')
+  assert.equal(input().props.value, '', 'a fresh draft starts empty')
+  // 草稿存在模块级 qaDrafts 里：模拟重挂载后再输入，值还在
+  input().props.onChange({ target: { value: ' 还有呢？ ' } })
+  nodes.length = 0
+  render()
+  assert.equal(input().props.value, ' 还有呢？ ', 'the draft survives a remount too')
+  input().props.onKeyDown({ key: 'Enter', preventDefault() {} })
+  assert.deepEqual(asked, ['还有呢？'], 'Enter sends the trimmed question')
+})
+
+test('the brief page docks the follow-up box at the bottom and keeps history out of home', () => {
+  assert.match(clientSrc, /h\('div', \{ className: 'dw-brief-stack' \},\s*h\(BriefCard[\s\S]{0,600}?h\(BriefAskHistory, \{ t, items: qaFor\(briefOpen\)[\s\S]{0,200}?h\(BriefAsk, \{ t, repo: briefOpen/, 'history sits under the card and the composer after it')
+  assert.match(clientSrc, /\.dw-ask-hist \{[^}]*padding-top:14px/, 'history is a normal-flow block under the brief')
+  assert.doesNotMatch(clientSrc, /\.dw-ask-hist \{[^}]*position:sticky/, 'history is not pinned: it scrolls with the page')
+  assert.match(clientSrc, /\.dw-ask \{[^}]*position:sticky[^}]*bottom:12px/, 'only the composer sticks to the panel bottom')
+  assert.ok(clientSrc.includes("const qaFor = (repo) => (repo ? qaMap[repo] || readQaHistory(repo, qaOpts) : [])"), 'history is read back from the store on remount')
+  assert.ok(clientSrc.includes('qaPushPending(repo,') && clientSrc.includes('qaSettle(repo, id,'), 'pending bubble then settled answer, both written through')
+  assert.ok(clientSrc.includes('purgeQaHistory(repo, qaOpts)'), 'deleting a repo drops its history with the cache')
+  assert.ok(!clientSrc.includes('setQa([])'), 'focus changes no longer wipe the thread')
+})
+
 function renderSettings(module, t, over) {
   const inputs = { ttlDays: '7', pageMaxChars: '18000', askTimeoutMs: '90000', translateProvider: 'hosted', translateModel: 'auto', translateTimeoutMs: '60000', aiProvider: 'ai', aiModel: 'auto', aiTimeoutMs: '90000', ...(over.inputs || {}) }
   module.__components.SettingsModal({
@@ -622,7 +794,7 @@ function renderSettings(module, t, over) {
   return inputs
 }
 
-test('SettingsModal offers the AI processing mode picked from the /llm-models probe', () => {
+test('SettingsModal offers the AI processing mode picked from the /llm-models probe [LOCAL_EXCERPT_UI_ON]', { skip: !LOCAL_EXCERPT_UI_ON }, () => {
   const { React, nodes } = collectReact()
   const module = bootModule(React)
   const zh = dictPair().zh
@@ -642,7 +814,7 @@ test('SettingsModal offers the AI processing mode picked from the /llm-models pr
   assert.equal(nodes.some((n) => n.type === 'input' && n.props.type === 'number' && n.props.value === '60000'), false, 'the legacy translate timeout is hidden unless translate-only is chosen')
 })
 
-test('SettingsModal drives the translate timeout and DeepL note in translate-only mode', () => {
+test('SettingsModal drives the translate timeout and DeepL note in translate-only mode [LOCAL_EXCERPT_UI_ON]', { skip: !LOCAL_EXCERPT_UI_ON }, () => {
   const { React, nodes } = collectReact()
   const module = bootModule(React)
   const zh = dictPair().zh
@@ -665,7 +837,7 @@ test('SettingsModal drives the translate timeout and DeepL note in translate-onl
   assert.ok(n4.some((n) => n.props.className === 'dw-snote' && n.kids.join('') === dictPair().en['config.tr.enNote']), 'English UI notes that translate-only is a Chinese-UI feature')
 })
 
-test('SettingsModal explains a missing model instead of pretending it works', () => {
+test('SettingsModal explains a missing model instead of pretending it works [LOCAL_EXCERPT_UI_ON]', { skip: !LOCAL_EXCERPT_UI_ON }, () => {
   const { React, nodes } = collectReact()
   const module = bootModule(React)
   const zh = dictPair().zh
@@ -676,6 +848,17 @@ test('SettingsModal explains a missing model instead of pretending it works', ()
   assert.deepEqual(selects[1].kids.filter((n) => n && n.type === 'option').map((n) => n.props.value), ['auto'], 'no probe -> only the auto choice')
   assert.ok(nodes.some((n) => n.props.className === 'dw-snote' && n.kids.join('') === zh['config.tr.none']), 'hosted mode without ctx.llm says so')
   assert.equal(nodes.filter((n) => n.props.className === 'dw-snote' && n.kids.join('') === zh['config.tr.offNote']).length, 0, 'the default mode is not off')
+})
+
+test('SettingsModal hides the 本地摘录加工 block while the feature is parked', { skip: LOCAL_EXCERPT_UI_ON }, () => {
+  const { React, nodes } = collectReact()
+  const module = bootModule(React)
+  const zh = dictPair().zh
+  renderSettings(module, fakeT(zh, 'zh'), { tr: AI_PROBE() })
+  assert.equal(nodes.filter((n) => n.type === 'select').length, 0, 'no processing-mode/model pickers on the page')
+  assert.ok(!nodes.some((n) => n.props.className === 'dw-sec-title' && n.kids.join('') === zh['config.tr']), 'no 本地摘录加工 section title')
+  assert.ok(nodes.some((n) => n.props.className === 'dw-sfield'), 'the base config fields stay')
+  assert.ok(clientSrc.includes("h('div', { className: 'dw-sec-title' }, t('config.tr'))"), 'the settings block itself is kept in the code')
 })
 
 test('briefLoadingKey matches the spinner text to the processing mode', () => {
@@ -708,4 +891,3 @@ test('BriefCard names the translator behind a Chinese local excerpt', () => {
   const line = n2.find((n) => n.props.className === 'dw-brief-src')
   assert.equal(line.kids.join(''), zh['brief.src.local'], 'no translator -> no trailing separator')
 })
-
