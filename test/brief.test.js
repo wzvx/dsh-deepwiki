@@ -7,7 +7,7 @@ import fs from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 
-import { buildBrief, proseParagraphs, SECTION_TITLES, SECTION_TITLES_EN, parseZhBrief, buildZhPrompt, readZhBrief, writeZhBrief, BRIEF_ZH_FILE } from '../lib/brief.js'
+import { buildBrief, proseParagraphs, SECTION_TITLES, SECTION_TITLES_EN, parseZhBrief, briefBudget, buildZhPrompt, readZhBrief, writeZhBrief, stripUpstreamFooter, BRIEF_ZH_FILE, BRIEF_ZH_PROMPT_VERSION } from '../lib/brief.js'
 
 async function tempRoot(t) {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'dsh-brief-'))
@@ -228,7 +228,38 @@ test('buildZhPrompt pins repo name, Chinese wording and all 7 verbatim headings'
   const p = buildZhPrompt('acme/widgets')
   assert.ok(p.includes('acme/widgets'))
   assert.ok(p.includes('简体中文'))
+  assert.ok(p.includes('规模未知'), 'no index stats falls back to the unknown band')
+  assert.ok(p.includes('900–1200 字'), 'unknown band stays near the old 1200 cap')
+  assert.ok(p.includes('上限 1200 字'))
   SECTION_TITLES.forEach((title, i) => assert.ok(p.includes('## ' + (i + 1) + '. ' + title), 'outline line ' + (i + 1)))
+})
+
+test('buildZhPrompt scales the word budget with repo size instead of one global cap', () => {
+  const tiny = briefBudget({ pageCount: 4, totalChars: 9000 })
+  const huge = briefBudget({ pageCount: 70, totalChars: 900000 })
+  assert.equal(tiny.tier, 'xs')
+  assert.equal(huge.tier, 'l')
+  assert.ok(huge.max > tiny.max, 'a big repo gets a bigger ceiling')
+  const pTiny = buildZhPrompt('acme/widgets', { pageCount: 4, totalChars: 9000 })
+  const pHuge = buildZhPrompt('acme/widgets', { pageCount: 70, totalChars: 900000 })
+  assert.ok(pTiny.includes('小型项目'))
+  assert.ok(pHuge.includes('大型项目'))
+  assert.ok(pTiny.includes('上限 ' + tiny.max + ' 字'))
+  assert.ok(pHuge.includes('上限 ' + huge.max + ' 字'))
+  assert.ok(pHuge.includes('70 页'))
+  SECTION_TITLES.forEach((title, i) => assert.ok(pHuge.includes('## ' + (i + 1) + '. ' + title), 'outline line ' + (i + 1)))
+})
+
+test('briefBudget gives 7 per-section quotas weighted toward API map / architecture / edges', () => {
+  for (const idx of [{ pageCount: 4, totalChars: 9000 }, { pageCount: 25, totalChars: 120000 }, { pageCount: 70, totalChars: 900000 }, {}]) {
+    const b = briefBudget(idx)
+    assert.equal(b.sections.length, 7)
+    const sum = b.sections.reduce((n, s) => n + s.words, 0)
+    assert.equal(sum, b.target, 'section targets add up to the document target')
+    b.sections.forEach((s) => assert.ok(s.min <= s.words && s.words <= s.max, 'target sits inside its band'))
+    assert.ok(b.sections[3].words >= b.sections[0].words && b.sections[3].words >= b.sections[6].words, 'API map gets the most room')
+    assert.ok(b.sections[6].words <= b.sections[2].words, 'reading path stays short')
+  }
 })
 
 test('writeZhBrief/readZhBrief roundtrip; refresh (fetchedAt change) invalidates', async (t) => {
@@ -238,7 +269,35 @@ test('writeZhBrief/readZhBrief roundtrip; refresh (fetchedAt change) invalidates
   assert.equal(await readZhBrief(index, root), null, 'missing file')
   assert.equal(await writeZhBrief(index, root, 'BODY-MD'), true)
   assert.equal(await readZhBrief(index, root), 'BODY-MD')
-  assert.equal(await readZhBrief({ ...index, fetchedAt: '2026-02-02T00:00:00.000Z' }, root), null, 'stale head must not serve')
   const raw = await fs.readFile(path.join(root, 'acme__widgets', BRIEF_ZH_FILE), 'utf8')
-  assert.ok(raw.startsWith('<!-- dsh-deepwiki-brief-zh fetchedAt=2026-01-18T00:00:00.000Z -->\n'))
+  assert.ok(raw.startsWith('<!-- dsh-deepwiki-brief-zh pv=' + BRIEF_ZH_PROMPT_VERSION + ' fetchedAt=2026-01-18T00:00:00.000Z -->\n'))
+  // 旧提示词（无 pv）写的缓存不再复用：提示词升级即重生成
+  await fs.writeFile(path.join(root, 'acme__widgets', BRIEF_ZH_FILE), '<!-- dsh-deepwiki-brief-zh fetchedAt=2026-01-18T00:00:00.000Z -->\nOLD', 'utf8')
+  assert.equal(await readZhBrief(index, root), null, 'unversioned cache must not serve')
+  assert.equal(await writeZhBrief(index, root, 'BODY-MD'), true)
+  assert.equal(await readZhBrief({ ...index, fetchedAt: '2026-02-02T00:00:00.000Z' }, root), null, 'stale head must not serve')
+})
+
+test('stripUpstreamFooter drops the "View this search on DeepWiki" tail', async (t) => {
+  const tail = 'View this search on DeepWiki: https://deepwiki.com/search/40f6862d-fa02-444d-8e6a-5497d28578bf'
+  const body = '一句话：Ky 是极简 HTTP 客户端。\n\n## 7. 深入阅读路径\n1. Overview'
+  assert.equal(stripUpstreamFooter(body + '\n\n' + tail), body + '\n', 'plain tail is removed, body untouched')
+  assert.equal(stripUpstreamFooter(body + '\n\n' + tail + '\n'), body + '\n', 'trailing newline tolerated')
+  assert.equal(stripUpstreamFooter(body), body, 'no footer -> returned verbatim')
+  assert.equal(stripUpstreamFooter(body + '\n\n**View this search on DeepWiki:** [link](https://deepwiki.com/search/abc)'), body + '\n', 'markdown-link variant')
+  assert.equal(stripUpstreamFooter(body + '\n\n> View this search on DeepWiki: <https://deepwiki.com/search/abc>'), body + '\n', 'blockquote + angle-bracket variant')
+  assert.equal(stripUpstreamFooter(''), '', 'empty stays empty')
+  const userRef = '参考 https://deepwiki.com/search/abc 这条链接（未删）'
+  assert.equal(stripUpstreamFooter(userRef), userRef, 'links elsewhere in the text are kept')
+
+  // 老缓存已带页脚：读取时过滤，不必等提示词版本变化重新生成
+  const root = await tempRoot(t)
+  const index = { repo: 'acme/widgets', fetchedAt: '2026-01-18T00:00:00.000Z' }
+  await fs.mkdir(path.join(root, 'acme__widgets'), { recursive: true })
+  await fs.writeFile(path.join(root, 'acme__widgets', BRIEF_ZH_FILE),
+    '<!-- dsh-deepwiki-brief-zh pv=' + BRIEF_ZH_PROMPT_VERSION + ' fetchedAt=2026-01-18T00:00:00.000Z -->\n' + body + '\n\n' + tail + '\n', 'utf8')
+  assert.equal(await readZhBrief(index, root), body + '\n', 'legacy cache is served without the tail')
+  assert.equal(await writeZhBrief(index, root, body + '\n\n' + tail), true)
+  const raw = await fs.readFile(path.join(root, 'acme__widgets', BRIEF_ZH_FILE), 'utf8')
+  assert.ok(!raw.includes('deepwiki.com/search'), 'new cache never stores the tail')
 })

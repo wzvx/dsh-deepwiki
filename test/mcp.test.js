@@ -30,6 +30,14 @@ const rpcResult = (texts, isError = false) => ({
   result: { content: texts.map((t) => ({ type: 'text', text: t })), isError },
 });
 
+test('askQuestion: upstream "View this search on DeepWiki" footer is stripped at the source', async () => {
+  const tail = 'View this search on DeepWiki: https://deepwiki.com/search/40f6862d-fa02-444d-8e6a-5497d28578bf';
+  const withFooter = async () => jsonResponse(200, rpcResult(['Ky retries idempotent requests.\n\n' + tail]));
+  assert.equal(await askQuestion('a/b', 'q', { fetchImpl: withFooter }), 'Ky retries idempotent requests.\n');
+  const plain = async () => jsonResponse(200, rpcResult(['plain answer']));
+  assert.equal(await askQuestion('a/b', 'q', { fetchImpl: plain }), 'plain answer', 'no footer -> verbatim');
+});
+
 async function expectMcpError(fn, kind) {
   const err = await fn().then(() => null, (e) => e);
   assert.ok(err instanceof McpError, `expected McpError, got ${err}`);

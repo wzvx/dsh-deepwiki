@@ -7,6 +7,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
 import { createHandler, ApiError, distinctiveTerm, mergeWithExcerpt, synthNote } from '../lib/api.js';
+import { BRIEF_ZH_PROMPT_VERSION } from '../lib/brief.js';
 import { ManageError } from '../lib/manage.js';
 import { McpError } from '../lib/mcp.js';
 import fs from 'node:fs/promises';
@@ -307,6 +308,8 @@ test('POST /brief zh: upstream md -> kind zh + wiki.zh.md; second call source=ca
     '',
     '## 7. 深入阅读路径',
     '1. Overview',
+    '',
+    'View this search on DeepWiki: https://deepwiki.com/search/40f6862d-fa02-444d-8e6a-5497d28578bf',
   ].join('\n')
   const deps = baseDeps({
     cacheRoot: root,
@@ -331,8 +334,11 @@ test('POST /brief zh: upstream md -> kind zh + wiki.zh.md; second call source=ca
   assert.equal(p.brief.sections.length, 7)
   assert.equal(p.brief.sections[1].body, null, 'missing section 2 is gap-filled, not invented')
   assert.ok(p.brief.sections[2].body.includes('import ky'), 'fenced code survives parsing')
+  assert.equal(p.brief.sections[6].body, '1. Overview', 'upstream share footer must not join the last section')
+  assert.ok(!JSON.stringify(p.brief).includes('deepwiki.com/search'), 'footer must not reach the panel')
   const cached = await fs.readFile(path.join(root, 'acme__widgets', 'wiki.zh.md'), 'utf8')
-  assert.ok(cached.startsWith('<!-- dsh-deepwiki-brief-zh fetchedAt=2026-01-18T00:00:00.000Z -->'), 'cache head binds fetchedAt')
+  assert.ok(cached.startsWith('<!-- dsh-deepwiki-brief-zh pv=' + BRIEF_ZH_PROMPT_VERSION + ' fetchedAt=2026-01-18T00:00:00.000Z -->'), 'cache head binds prompt version + fetchedAt')
+  assert.ok(!cached.includes('deepwiki.com/search'), 'upstream share footer must never be cached')
   assert.equal(asks, 1)
 
   const second = await call(deps, fakeReq({ method: 'POST', url: '/deepwiki/api/brief', body: { repo: 'acme/widgets' } }))
@@ -390,7 +396,8 @@ test('POST /ask upstream success: term evidence + source=upstream, opts threaded
     },
     askQuestion: async (repo, question, opts) => {
       seen.push(['ask', repo, question, opts.timeoutMs])
-      return 'Ky retries idempotent requests.'
+      // 上游正文末尾的分享页脚必须在面板层被剥掉（注入实现绕过 mcp.js，这里单测 api 自己的兜底）
+      return 'Ky retries idempotent requests.\n\nView this search on DeepWiki: https://deepwiki.com/search/abc'
     },
   })
   const res = await call(deps, fakeReq({ method: 'POST', url: '/deepwiki/api/ask', body: { repo: 'acme/widgets', question: 'How does the retry mechanism work?' } }))
@@ -399,7 +406,7 @@ test('POST /ask upstream success: term evidence + source=upstream, opts threaded
   assert.equal(p.ok, true)
   assert.equal(p.result.source, 'upstream')
   assert.equal(p.result.term, 'mechanism')
-  assert.equal(p.result.answer, 'Ky retries idempotent requests.')
+  assert.equal(p.result.answer, 'Ky retries idempotent requests.\n', 'share footer stripped, answer kept')
   assert.equal(p.result.note, null)
   assert.deepEqual(p.result.evidence, [{ n: 1, title: 'Retry Mechanism', snippet: 'retry lives here' }])
   assert.deepEqual(seen, [['search', 'mechanism', 3, 1], ['ask', 'acme/widgets', 'How does the retry mechanism work?', 90000]])
@@ -478,7 +485,7 @@ test('POST /brief source=local ignores a warm wiki.zh.md cache', async (t) => {
   t.after(() => fs.rm(root, { recursive: true, force: true }))
   await fs.mkdir(path.join(root, 'acme__widgets'), { recursive: true })
   const ZH = ['一句话：Ky 是极简 HTTP 客户端。', '', '## 1. 一句话定位 + 它解决什么问题', '正文一。', '', '## 2. 核心理念 / 为什么这么设计', '正文二。'].join('\n')
-  await fs.writeFile(path.join(root, 'acme__widgets', 'wiki.zh.md'), '<!-- dsh-deepwiki-brief-zh fetchedAt=2026-01-18T00:00:00.000Z -->\n' + ZH, 'utf8')
+  await fs.writeFile(path.join(root, 'acme__widgets', 'wiki.zh.md'), '<!-- dsh-deepwiki-brief-zh pv=' + BRIEF_ZH_PROMPT_VERSION + ' fetchedAt=2026-01-18T00:00:00.000Z -->\n' + ZH, 'utf8')
   let asks = 0
   const deps = baseDeps({
     cacheRoot: root,
@@ -707,7 +714,7 @@ test('local + hosted with nothing translatable says so instead of failing', asyn
 
 test('local mode still never touches wiki.zh.md or the official pipeline', async (t) => {
   const root = await tempCacheDir(t);
-  await fs.writeFile(path.join(root, 'acme__widgets', 'wiki.zh.md'), '<!-- dsh-deepwiki-brief-zh fetchedAt=2026-01-18T00:00:00.000Z -->' + NL + '一句话：上游产物。', 'utf8');
+  await fs.writeFile(path.join(root, 'acme__widgets', 'wiki.zh.md'), '<!-- dsh-deepwiki-brief-zh pv=' + BRIEF_ZH_PROMPT_VERSION + ' fetchedAt=2026-01-18T00:00:00.000Z -->' + NL + '一句话：上游产物。', 'utf8');
   const deps = baseDeps({
     cacheRoot: root,
     getConfig: () => TR_CFG({ translateProvider: 'deepl-free' }),
@@ -1009,5 +1016,3 @@ test('POST config accepts and validates the ai keys', async () => {
     assert.deepEqual(deps._calls, [], 'nothing may be saved for a rejected config');
   }
 });
-
-
